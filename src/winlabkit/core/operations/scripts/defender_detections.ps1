@@ -1,0 +1,2 @@
+$rows=@(Get-MpThreatDetection | Where-Object {$_.InitialDetectionTime -ge [datetime]::Parse($q.since) -and (!$q.contains -or (($_.Resources -join "`n").IndexOf([string]$q.contains,[StringComparison]::OrdinalIgnoreCase) -ge 0))} | Select-Object DetectionID,ThreatID,InitialDetectionTime,LastThreatStatusChangeTime,RemediationTime,ActionSuccess,CleaningActionID,CurrentThreatExecutionStatusID,ThreatStatusID,ProcessName,Resources)
+[pscustomobject]@{collectedAt=[datetime]::UtcNow.ToString('o');detections=$rows}|ConvertTo-Json -Depth 6 -Compress

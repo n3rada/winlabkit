@@ -1,0 +1,213 @@
+# winlabkit/core/operations/debugging.py
+
+"""Configure Windows kernel debugging on any target reached by a PowerShell session."""
+
+from __future__ import annotations
+
+# Built-in imports
+import ipaddress
+import os
+import re
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+# Local application/library specific imports
+from ..utils.powershell import packaged_script, ps_options
+
+if TYPE_CHECKING:
+    from ..transports.base import PowerShellSession
+
+# Serial rates accepted by the Windows kernel debugger transport.
+BAUD_RATES = (9600, 19200, 38400, 57600, 115200)
+
+
+@dataclass(frozen=True, slots=True)
+class KernelDebugNet:
+    """Describe KDNET network debugging toward one debugger host.
+
+    Values follow Microsoft's manual KDNET setup: the key is four base-36
+    values of up to 13 characters separated by periods, and ports 50000-50039
+    are recommended from the allowed 49152-65535 range.
+    https://learn.microsoft.com/windows-hardware/drivers/debugger/setting-up-a-network-debugging-connection
+
+    Args:
+        host_ip: IPv4 or IPv6 address of the computer running WinDbg.
+        port: Debugger port on that host.
+        key: Optional explicit key; BCDEdit generates one when empty.
+        bus_params: Optional ``bus.device.function`` of the debugging NIC,
+            recommended on physical machines with PCI network adapters.
+    """
+
+    host_ip: str
+    port: int = 50000
+    key: str = ""
+    bus_params: str = ""
+
+    def options(self) -> dict[str, Any]:
+        """Validate and serialize the BCDEdit values.
+
+        Raises:
+            ValueError: The address, port, key, or bus parameters are invalid.
+        """
+        address = ipaddress.ip_address(self.host_ip)
+        if type(self.port) is not int or not 49152 <= self.port <= 65535:
+            raise ValueError("KDNET Port Must Be Between 49152 And 65535")
+        if self.key and not re.fullmatch(r"[0-9a-z]{1,13}(?:\.[0-9a-z]{1,13}){3}", self.key):
+            raise ValueError("KDNET Key Must Be Four Base-36 Values Separated By Periods")
+        if self.bus_params and not re.fullmatch(r"\d{1,3}\.\d{1,3}\.\d{1,3}", self.bus_params):
+            raise ValueError("Bus Parameters Must Be bus.device.function")
+        return {"mode": "net", "hostIp": str(address), "port": self.port, "key": self.key, "busParams": self.bus_params}
+
+
+@dataclass(frozen=True, slots=True)
+class KernelDebugSerial:
+    """Describe serial kernel debugging, such as a Hyper-V COM port pipe.
+
+    Args:
+        debug_port: COM port number inside the target.
+        baud_rate: Serial speed; one of :data:`BAUD_RATES`.
+    """
+
+    debug_port: int = 1
+    baud_rate: int = 115200
+
+    def options(self) -> dict[str, Any]:
+        """Validate and serialize the BCDEdit values."""
+        if type(self.debug_port) is not int or not 1 <= self.debug_port <= 255:
+            raise ValueError("Debug Port Must Be Between 1 And 255")
+        if self.baud_rate not in BAUD_RATES:
+            raise ValueError("Unsupported Baud Rate")
+        return {"mode": "serial", "debugPort": self.debug_port, "baudRate": self.baud_rate}
+
+
+class KernelDebugOperations:
+    """Read and change boot-time kernel debugging on the session's target.
+
+    Changes take effect after the target restarts; this class never restarts
+    it. Enabling refuses while Secure Boot is on or BitLocker protects the
+    system volume instead of weakening either feature. Requires an elevated
+    account on the target.
+
+    Args:
+        session: Open PowerShell session on the target; owned by the caller.
+    """
+
+    def __init__(self, session: PowerShellSession) -> None:
+        self.session = session
+
+    def _run(self, options: dict[str, Any]) -> dict[str, Any]:
+        return self.session.powershell_json(ps_options(options) + packaged_script("kernel_debug"))
+
+    def status(self) -> dict[str, Any]:
+        """Return the debug flag, debugger settings without the key, and blockers."""
+        return self._run({"mode": "status"})
+
+    def enable(self, settings: KernelDebugNet | KernelDebugSerial) -> dict[str, Any]:
+        """Configure the debugger transport and turn kernel debugging on.
+
+        Returns:
+            The new status. For KDNET, ``key`` holds the key WinDbg needs.
+        """
+        return self._run(settings.options())
+
+    def disable(self) -> dict[str, Any]:
+        """Turn kernel debugging off, leaving the transport settings in place."""
+        return self._run({"mode": "off"})
+
+
+def windbg_executable() -> Path:
+    """Return the WinDbg app execution alias for the current user.
+
+    Raises:
+        FileNotFoundError: WinDbg from the Microsoft Store is not installed.
+    """
+    local = os.environ.get("LOCALAPPDATA", "")
+    base = Path(local) if local and Path(local).is_absolute() else Path.home() / "AppData/Local"
+    executable = base / "Microsoft/WindowsApps/WinDbgX.exe"
+    if not executable.exists():
+        raise FileNotFoundError("WinDbg Is Not Installed")
+    return executable
+
+
+def launch_windbg(*, port: int | None = None, key: str | None = None, pipe: str | None = None) -> list[str]:
+    r"""Start WinDbg waiting for a KDNET target or attached to a Hyper-V COM pipe.
+
+    Arguments follow ``windbg -k net:port=<n>,key=<key>`` and
+    ``-k com:pipe,port=\\.\pipe\<name>,resets=0,reconnect``. The process is
+    started without a shell and left running. The KDNET key appears on WinDbg's
+    command line, which other local processes can read.
+
+    Returns:
+        The argument list without the key, for display.
+
+    Raises:
+        ValueError: Neither a complete KDNET pair nor a pipe was given, or a value is invalid.
+    """
+    if os.name != "nt":
+        raise ValueError("WinDbg Requires Windows")
+    if pipe is not None:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", pipe):
+            raise ValueError("Invalid Pipe Name")
+        connection = f"com:pipe,port=\\\\.\\pipe\\{pipe},resets=0,reconnect"
+        shown = connection
+    else:
+        KernelDebugNet("127.0.0.1", port or 0, key or "").options()
+        if not key:
+            raise ValueError("No KDNET Key Is Stored For This Host")
+        connection = f"net:port={port},key={key}"
+        shown = f"net:port={port},key=<stored>"
+    executable = windbg_executable()
+    subprocess.Popen([str(executable), "-k", connection], close_fds=True)
+    return [str(executable), "-k", shown]
+
+
+# Driver Verifier option bits, from the verifier.exe /flags table.
+SPECIAL_POOL = 0x1
+_DRIVER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\.sys", re.IGNORECASE)
+
+
+class DriverVerifierOperations:
+    """Read and change Driver Verifier settings on the session's target.
+
+    Settings apply after the next boot; this class never restarts the target.
+    Special Pool (:data:`SPECIAL_POOL`) places each verified allocation on its
+    own page so a use-after-free faults on the first stale access. Requires an
+    elevated account on the target.
+    https://learn.microsoft.com/windows-hardware/drivers/devtest/verifier-command-line
+
+    Args:
+        session: Open PowerShell session on the target; owned by the caller.
+    """
+
+    def __init__(self, session: PowerShellSession) -> None:
+        self.session = session
+
+    def _run(self, options: dict[str, Any]) -> dict[str, Any]:
+        return self.session.powershell_json(ps_options(options) + packaged_script("driver_verifier"))
+
+    def status(self) -> dict[str, Any]:
+        """Return the options and drivers that apply after the next boot."""
+        return self._run({"mode": "status"})
+
+    def enable(self, drivers: tuple[str, ...], *, flags: int = SPECIAL_POOL, standard: bool = False) -> dict[str, Any]:
+        """Verify exactly the named drivers with the given options from the next boot.
+
+        Args:
+            drivers: Driver binary names such as ``srv2.sys``; no wildcards.
+            flags: Option bits for ``/flags``; ignored when ``standard`` is set.
+            standard: Use Microsoft's standard option set instead of ``flags``.
+
+        Raises:
+            ValueError: A driver name or the flags are invalid.
+        """
+        if not drivers or len(drivers) > 64 or any(not _DRIVER.fullmatch(name) for name in drivers):
+            raise ValueError("Drivers Must Be One To 64 Binary Names Such As srv2.sys")
+        if not standard and (type(flags) is not int or not 1 <= flags <= 0xFFFFFFFF):
+            raise ValueError("Verifier Flags Must Be Between 0x1 And 0xFFFFFFFF")
+        return self._run({"mode": "enable", "drivers": list(drivers), "flags": flags, "standard": standard})
+
+    def reset(self) -> dict[str, Any]:
+        """Clear all Driver Verifier settings from the next boot."""
+        return self._run({"mode": "reset"})

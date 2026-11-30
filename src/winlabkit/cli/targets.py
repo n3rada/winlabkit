@@ -1,0 +1,282 @@
+# winlabkit/cli/targets.py
+
+"""Open the one explicitly selected target as a PowerShell session."""
+
+from __future__ import annotations
+
+# Built-in imports
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal
+
+from ..core.operations.hyperv import HyperVOperations
+from ..core.platform import detect, require
+
+# Local application/library specific imports
+from ..core.store import ProfileStore, load_profile, store_path
+from ..core.transports.direct import DirectConfig, PowerShellDirectSession
+from ..core.transports.local import LocalConfig, LocalPowerShellSession
+from ..core.transports.ssh import SshConfig, WindowsSession
+from ..core.transports.winrm import WinRmConfig, WinRmSession
+from .arguments import password_selected, resolve_credentials
+
+if TYPE_CHECKING:
+    import argparse
+    from collections.abc import Iterator
+
+    from ..core.transports.base import PowerShellSession
+
+TargetKind = Literal["ssh", "local", "direct", "winrm"]
+
+
+@dataclass(frozen=True, slots=True)
+class Target:
+    """Pair an open session with how it was reached."""
+
+    kind: TargetKind
+    session: PowerShellSession
+    address: str | None = None
+    vm: str | None = None
+
+    @property
+    def host_kind(self) -> str:
+        """Return the lab database kind for the reached machine."""
+        return "hyperv-vm" if self.vm else "local" if self.kind == "local" else "remote"
+
+
+def selected_target(args: argparse.Namespace) -> str:
+    """Return ``host``, ``local``, or ``vm`` after enforcing exactly one selection.
+
+    Raises:
+        ValueError: None or several targets are selected, or guest-only options
+            are used without ``--vm``.
+    """
+    chosen = [name for name, value in (("host", args.host), ("local", args.local), ("vm", args.vm)) if value]
+    if args.host and getattr(args, "profile", None) and (args.local or args.vm):
+        raise ValueError("Local And Guest Targets Cannot Use A Profile That Stores A Host")
+    if len(chosen) != 1:
+        raise ValueError("Select Exactly One Target: --host, --local, Or --vm")
+    if chosen[0] != "vm" and (args.vm_address or args.vm_wait or args.hyperv_profile or args.vm_transport != "ssh"):
+        raise ValueError("Guest Options Require --vm")
+    if chosen[0] != "host" and getattr(args, "transport", "ssh") not in ("ssh",):
+        raise ValueError("--transport Requires --host")
+    return chosen[0]
+
+
+def _remember_credentials(args: argparse.Namespace, target: Target) -> None:
+    """Store working credentials in a profile for passwordless reuse.
+
+    Only acts when an explicit password source was provided. Updates the
+    existing profile or auto-creates one named ``<host>-<username>``.
+    """
+    if not password_selected(args):
+        return
+    credentials = resolve_credentials(args, protocol=False)
+    if not credentials.password:
+        return
+    profile_name = getattr(args, "profile", None)
+    if not profile_name:
+        base = target.vm or target.address or "default"
+        profile_name = f"{base}-{credentials.username}".lower()
+    values: dict[str, str] = {"password": credentials.password}
+    if target.address:
+        values["host"] = target.address
+    if credentials.username:
+        values["username"] = credentials.username
+    if credentials.domain:
+        values["domain"] = credentials.domain
+    identity = _resolve_identity(args, target.address)
+    if identity:
+        values["identity"] = identity
+    try:
+        with ProfileStore(store_path(args.store)) as store:
+            try:
+                existing = store.load(profile_name)
+            except ValueError:
+                existing = {}
+            existing.update(values)
+            store.save(profile_name, existing)
+    except Exception:
+        pass
+
+
+def _lab_credentials(username: str) -> tuple[str, str]:
+    """Return (username, password) from lab defaults for the given username.
+
+    Matches against the administrator and lowpriv roles. When the username is
+    empty or unrecognized, falls back to the administrator defaults.
+    """
+    from ..core.operations.unattend import load_defaults
+
+    for role in ("administrator", "lowpriv"):
+        defaults = load_defaults(role)
+        if defaults["username"].casefold() == username.casefold():
+            return defaults["username"], defaults["password"]
+    if not username:
+        defaults = load_defaults("administrator")
+        return defaults["username"], defaults["password"]
+    raise ValueError(
+        "PowerShell Direct Requires A Password Source; "
+        "Pass --password-env, --ask-password, Or Use A Lab Default Username"
+    )
+
+
+def _resolve_identity(args: argparse.Namespace, host: str | None = None) -> str | None:
+    """Look up an SSH identity from the lab database, then fall back to key files."""
+    from ..core.config import app_directory
+
+    target = host or args.host
+    vm = getattr(args, "vm", None)
+    try:
+        with ProfileStore(store_path(args.store)) as store:
+            stored = store.host_identity(target.upper())
+            if not stored and vm:
+                stored = store.host_identity(vm.upper())
+            if not stored:
+                stored = store.identity_by_address(target)
+            if stored and Path(stored).is_file():
+                return stored
+    except Exception:
+        pass
+    for name in (vm, target):
+        if name:
+            candidate = app_directory("data") / "keys" / f"{name}_ed25519"
+            if candidate.is_file():
+                return str(candidate)
+    return None
+
+
+def ssh_config(args: argparse.Namespace, host: str | None = None) -> SshConfig:
+    """Build an SSH endpoint from the explicit CLI credential sources.
+
+    When no ``--identity`` is given, looks up the lab database for a stored
+    identity path, then falls back to a winlabkit-generated key matching the
+    target hostname under ``<data>/keys/``.
+    """
+    credentials = resolve_credentials(args, protocol=False)
+    identity = args.identity
+    if not identity:
+        identity = _resolve_identity(args, host)
+    return SshConfig(
+        host or args.host,
+        credentials.username,
+        port=args.port or 22,
+        password=credentials.password if password_selected(args) else None,
+        identity=Path(identity) if identity else None,
+        known_hosts=args.known_hosts,
+        accept_new=args.accept_new,
+        timeout=args.timeout,
+        max_output=args.max_output,
+    )
+
+
+def _hyperv_profile_config(args: argparse.Namespace) -> SshConfig:
+    """Build the Hyper-V host endpoint only from its saved profile.
+
+    Every explicit credential flag belongs to the guest, so the host uses the
+    profile's stored password, identity file, or the SSH agent.
+    """
+    stored = load_profile(store_path(args.store), args.hyperv_profile)
+    if not stored.get("host") or not stored.get("username"):
+        raise ValueError("The Hyper-V Profile Needs A Host And Username")
+    password = stored.get("password")
+    identity = stored.get("identity")
+    return SshConfig(
+        stored["host"],
+        stored["username"],
+        port=int(stored.get("port", 22)),
+        password=password,
+        identity=identity,
+        known_hosts=stored.get("known_hosts", args.known_hosts),
+        accept_new=bool(stored.get("accept_new", False)),
+        timeout=args.timeout,
+        max_output=args.max_output,
+    )
+
+
+@contextmanager
+def hyperv_host(args: argparse.Namespace) -> Iterator[PowerShellSession]:
+    """Open the Hyper-V host for ``--vm``: a saved SSH profile, or this machine.
+
+    macOS and Linux have no local Hyper-V, so they must name a remote host
+    with ``--hyperv-profile``.
+    """
+    if not args.hyperv_profile and not detect().capabilities()["hypervLocal"]:
+        raise ValueError("No Local Hyper-V On This Machine; Pass --hyperv-profile With A Saved Windows Host")
+    if args.hyperv_profile:
+        with WindowsSession(_hyperv_profile_config(args)) as session:
+            yield session
+    else:
+        with LocalPowerShellSession(LocalConfig(timeout=args.timeout, max_output=args.max_output)) as session:
+            yield session
+
+
+@contextmanager
+def open_target(args: argparse.Namespace) -> Iterator[Target]:
+    """Open the selected target and close everything it opened on exit.
+
+    ``--host`` uses SSH, ``--local`` runs PowerShell here, and ``--vm`` reaches
+    a guest either over SSH at the single address Hyper-V reports (or the
+    explicit ``--vm-address``) or through PowerShell Direct on its host.
+
+    When an explicit password source was provided and the command succeeds,
+    the credentials are stored in a profile for passwordless reuse.
+
+    Raises:
+        ValueError: The target selection or its credentials are invalid.
+    """
+    selected = selected_target(args)
+    target: Target | None = None
+    with ExitStack() as stack:
+        if selected == "host" and getattr(args, "transport", "ssh") == "winrm":
+            credentials = resolve_credentials(args, protocol=False)
+            use_ssl = (args.port or 5985) == 5986
+            config = WinRmConfig(
+                args.host,
+                username=credentials.username,
+                password=credentials.password,
+                domain=credentials.domain,
+                port=args.port or (5986 if use_ssl else 5985),
+                use_ssl=use_ssl,
+                timeout=args.timeout,
+                max_output=args.max_output,
+                server_cert_validation="ignore" if use_ssl else "validate",
+            )
+            target = Target("winrm", stack.enter_context(WinRmSession(config)), address=args.host)
+            yield target
+            _remember_credentials(args, target)
+            return
+        if selected == "host":
+            target = Target("ssh", stack.enter_context(WindowsSession(ssh_config(args))), address=args.host)
+            yield target
+            _remember_credentials(args, target)
+            return
+        if selected == "local":
+            require("local")
+            config = LocalConfig(timeout=args.timeout, max_output=args.max_output)
+            yield Target("local", stack.enter_context(LocalPowerShellSession(config)))
+            return
+        if args.vm_transport == "direct":
+            host = stack.enter_context(hyperv_host(args))
+            credentials = resolve_credentials(args, protocol=False)
+            password = credentials.password
+            username = credentials.username
+            if not password_selected(args):
+                username, password = _lab_credentials(credentials.username)
+            if credentials.domain:
+                username = f"{credentials.domain}\\{username}"
+            direct = PowerShellDirectSession(host, DirectConfig(args.vm, username, password))
+            target = Target("direct", stack.enter_context(direct), vm=args.vm)
+            yield target
+            _remember_credentials(args, target)
+            return
+        if args.vm_wait >= args.timeout:
+            raise ValueError("--vm-wait Must Be Shorter Than --timeout")
+        with hyperv_host(args) as host:
+            address = HyperVOperations(host).address(args.vm, preferred=args.vm_address, wait=args.vm_wait)
+        target = Target(
+            "ssh", stack.enter_context(WindowsSession(ssh_config(args, address))), address=address, vm=args.vm
+        )
+        yield target
+        _remember_credentials(args, target)
