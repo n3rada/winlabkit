@@ -55,11 +55,27 @@ if ($q.mode -eq 'network') {
 }
 $key = $null
 $network = $null
+$addressing = $null
 $repairPath = $null
 $cleanup = $null
 switch ($q.mode) {
     'status' { }
     'repair' { $repairPath = Write-TargetNetworkRepair }
+    'configure-network' {
+        $settings = Get-TargetDebugSettings
+        if ($settings['debugtype'] -ne 'NET' -or -not $settings['busparams'] -or
+            ($q.busParams -and $q.busParams -ne $settings['busparams'])) {
+            throw 'operation: Select The Existing Dedicated KDNET NIC'
+        }
+        $q.busParams = $settings['busparams']
+        $network = Get-TargetDebugNetwork
+        Assert-TargetDebugNetworkSupported $network
+        $addressing = Get-TargetDebugAddressPlan $network
+        $repairPath = Write-TargetNetworkRepair
+        Set-TargetDebugAddressing $network $addressing
+        $repairPath = Write-TargetNetworkRepair
+        Invoke-TargetBcdedit @('/set', '{dbgsettings}', 'dhcp', $(if ($addressing.mode -eq 'dhcp') { 'yes' } else { 'no' })) | Out-Null
+    }
     'cleanup' {
         $repairPath = Write-TargetNetworkRepair -PreserveExisting
         $cleanup = Remove-TargetStaleDebugAdapters
@@ -97,11 +113,20 @@ switch ($q.mode) {
             }).Count) {
                 throw 'operation: Selected NIC Carries A Default Route; Select A Dedicated Debug NIC Or Use --allow-shared-nic'
             }
+            if (-not $q.allowSharedNic) { $addressing = Get-TargetDebugAddressPlan $network }
             $repairPath = Write-TargetNetworkRepair
+            if ($addressing) {
+                Set-TargetDebugAddressing $network $addressing
+                $repairPath = Write-TargetNetworkRepair
+            }
             $hostField = if ($q.hostIp.Contains(':')) { 'hostipv6:' } else { 'hostip:' }
             $arguments = @('/dbgsettings', 'net', ($hostField + $q.hostIp), ('port:' + $q.port))
             if ($q.key) { $arguments += ('key:' + $q.key) }
+            if ($addressing -and $addressing.mode -eq 'static') { $arguments += 'nodhcp' }
             Invoke-TargetBcdedit $arguments | Out-Null
+            if ($addressing -and $addressing.mode -eq 'dhcp') {
+                Invoke-TargetBcdedit @('/set', '{dbgsettings}', 'dhcp', 'yes') | Out-Null
+            }
             if ($network.busParams) {
                 Invoke-TargetBcdedit @('/set', '{dbgsettings}', 'busparams', $network.busParams) | Out-Null
             } elseif ((Get-TargetDebugSettings).Contains('busparams')) {
@@ -119,6 +144,7 @@ switch ($q.mode) {
     }
 }
 $status = Get-TargetDebugStatus
+if ($network -and $addressing) { $network | Add-Member -NotePropertyName addressing -NotePropertyValue $addressing }
 $removedInterfaces = @()
 if ($cleanup) { $removedInterfaces = @($cleanup.removed) }
 [pscustomobject]@{
@@ -130,6 +156,7 @@ if ($cleanup) { $removedInterfaces = @($cleanup.removed) }
     secureBoot     = $status.secureBoot
     bitLocker      = $status.bitLocker
     network        = $network
+    addressing     = $addressing
     repairScript = $repairPath
     removedInterfaces = $removedInterfaces
     rebootRequired = if ($cleanup) { $cleanup.rebootRequired } else { $q.mode -notin @('status', 'repair') }

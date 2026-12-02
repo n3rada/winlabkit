@@ -211,6 +211,11 @@ def _debug_commands(commands: argparse._SubParsersAction) -> None:
     network.add_argument("--host-ip", default="", help="WinDbg Host Address; Auto-Detected For --vm Targets")
     network.add_argument("--bus-params", default="", help="Optional Debug NIC bus.device.function")
     _output(network)
+    configure = debug_commands.add_parser(
+        "configure-network", help="Match The Dedicated NIC To Management IPv4 Addressing"
+    )
+    configure.add_argument("--bus-params", default="", help="Existing KDNET NIC bus.device.function")
+    _output(configure)
     enable = debug_commands.add_parser("enable", help="Enable Kernel Debugging; Defaults To KDNET")
     enable.add_argument("--host-ip", default="", help="WinDbg Host Address; Auto-Detected For --vm Targets")
     enable.add_argument("--port", dest="debug_port", type=int, default=50000, help="Debugger Port 49152-65535")

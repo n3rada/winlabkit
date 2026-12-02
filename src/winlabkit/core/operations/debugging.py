@@ -114,7 +114,9 @@ class KernelDebugOperations:
         return self.session.powershell_json(
             ps_options(options)
             + packaged_script("network_helpers")
+            + packaged_script("network_inventory")
             + packaged_script("kernel_debug_network")
+            + packaged_script("kernel_debug_addressing")
             + packaged_script("kernel_debug_repair")
             + packaged_script("kernel_debug_cleanup")
             + packaged_script("kernel_debug")
@@ -135,6 +137,27 @@ class KernelDebugOperations:
     def status(self) -> dict[str, Any]:
         """Return the debug flag, debugger settings without the key, and blockers."""
         return self._run({"mode": "status"})
+
+    def configure_network(self, *, bus_params: str = "") -> dict[str, Any]:
+        """Match the configured dedicated NIC to management IPv4 addressing.
+
+        DHCP management selects DHCP. Static management selects the next usable
+        address in its subnet after ping, ARP, and duplicate-address checks.
+        The Windows NIC receives no default gateway. KDNET's separate transport
+        uses DHCP or link-local addressing, respectively. Saves desktop recovery
+        before changing settings and never restarts the target.
+
+        Args:
+            bus_params: Optional PCI location; must match the configured KDNET NIC.
+
+        Returns:
+            Debug status, the original NIC snapshot, and the applied address plan.
+
+        Raises:
+            ValueError: The PCI location is invalid.
+        """
+        options = KernelDebugNet("127.0.0.1", bus_params=bus_params).options()
+        return self._run({**options, "mode": "configure-network"})
 
     def enable(self, settings: KernelDebugNet | KernelDebugSerial) -> dict[str, Any]:
         """Configure the debugger transport and turn kernel debugging on.

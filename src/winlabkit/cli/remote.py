@@ -183,6 +183,8 @@ def run_kernel_debug(args: argparse.Namespace, target: Target, out: Output) -> i
         return 0
     if args.debug_action == "status":
         value = operations.status()
+    elif args.debug_action == "configure-network":
+        value = operations.configure_network(bus_params=args.bus_params)
     elif args.debug_action == "repair":
         value = operations.repair_script()
     elif args.debug_action == "listen":
