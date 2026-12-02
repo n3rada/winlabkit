@@ -12,19 +12,26 @@ import stat
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+# Local application/library specific imports
+from .utils.validation import validate_host
+
 if TYPE_CHECKING:
     from pathlib import Path
 
 
 @dataclass(frozen=True, slots=True)
 class Credentials:
-    """Describe explicitly selected NTLM authentication material."""
+    """Describe explicitly selected NTLM or Kerberos authentication material."""
 
     username: str
     domain: str = ""
     password: str = field(default="", repr=False)
     lm_hash: str = field(default="", repr=False)
     nt_hash: str = field(default="", repr=False)
+    aes_key: str = field(default="", repr=False)
+    kerberos: bool = False
+    kdc_host: str | None = None
+    ccache: str | None = None
 
     def __post_init__(self) -> None:
         """Reject malformed identities and cryptographic inputs before connecting."""
@@ -33,6 +40,12 @@ class Credentials:
         for value in (self.lm_hash, self.nt_hash):
             if value and not re.fullmatch(r"[0-9a-fA-F]{32}", value):
                 raise ValueError("Invalid Credential Hash")
+        if self.aes_key and not re.fullmatch(r"(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{64})", self.aes_key):
+            raise ValueError("Invalid Kerberos AES Key")
+        if self.kerberos and not self.kdc_host:
+            raise ValueError("Kerberos Requires An Explicit KDC Host")
+        if self.kdc_host:
+            validate_host(self.kdc_host)
 
 
 def secret_environment(name: str | None) -> str | None:
@@ -55,7 +68,7 @@ def credential_document(path: Path | None) -> dict[str, str]:
         if os.name != "nt" and info.st_mode & 0o077:
             raise ValueError("Credential File Must Be Owner-Only")
         value = json.loads(source.read(65537))
-    fields = {"username", "domain", "password", "lm_hash", "nt_hash"}
+    fields = {"username", "domain", "password", "lm_hash", "nt_hash", "aes_key"}
     if (
         not isinstance(value, dict)
         or value.keys() - fields

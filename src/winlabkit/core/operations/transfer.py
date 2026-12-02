@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 # System.IO.Compression.ZipFile is available in Windows PowerShell 5.1 and supports ZIP64.
 # https://learn.microsoft.com/dotnet/api/system.io.compression.zipfile
 _ZIP = "Add-Type -AssemblyName System.IO.Compression.FileSystem;"
-_STAGE = "Join-Path ([IO.Path]::GetTempPath()) ('winlabkit-'+[guid]::NewGuid().ToString('N')+'.zip')"
+_STAGE = "Join-Path ([IO.Path]::GetTempPath()) ('transfer-'+[guid]::NewGuid().ToString('N')+'.zip')"
 
 
 class FolderTransfer:
@@ -58,7 +58,7 @@ class FolderTransfer:
             ps_options({"source": remote_path(source)})
             + _ZIP
             + "$s=Get-Item -LiteralPath $q.source -Force -ErrorAction Stop;"
-            "if(-not $s.PSIsContainer){throw 'winlabkit: Source Is Not A Directory'};"
+            "if(-not $s.PSIsContainer){throw 'operation: Source Is Not A Directory'};"
             f"$z={_STAGE};"
             "[IO.Compression.ZipFile]::CreateFromDirectory($s.FullName,$z,[IO.Compression.CompressionLevel]::Optimal,$false);"
             "[pscustomobject]@{path=$z;bytes=(Get-Item -LiteralPath $z).Length}|ConvertTo-Json -Compress"
@@ -98,7 +98,7 @@ class FolderTransfer:
                 result = self.session.powershell_json(
                     ps_options({"stage": stage, "destination": target})
                     + _ZIP
-                    + "if(Test-Path -LiteralPath $q.destination){throw 'winlabkit: Folder Destination Already Exists'};"
+                    + "if(Test-Path -LiteralPath $q.destination){throw 'operation: Folder Destination Already Exists'};"
                     "[IO.Compression.ZipFile]::ExtractToDirectory($q.stage,$q.destination);"
                     "[pscustomobject]@{path=(Get-Item -LiteralPath $q.destination).FullName}|ConvertTo-Json -Compress"
                 )

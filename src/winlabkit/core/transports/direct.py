@@ -24,22 +24,22 @@ if TYPE_CHECKING:
 # credentials are passed explicitly with -Credential.
 # https://learn.microsoft.com/windows-server/virtualization/hyper-v/powershell-direct
 _CREDENTIAL = (
-    f"$winlabkitSecrets={SECRET_VARIABLE}|ConvertFrom-Json;"
-    "$winlabkitCredential=[pscredential]::new($q.user,"
-    "(ConvertTo-SecureString $winlabkitSecrets.password -AsPlainText -Force));"
+    f"$opSecrets={SECRET_VARIABLE}|ConvertFrom-Json;"
+    "$opCredential=[pscredential]::new($q.user,"
+    "(ConvertTo-SecureString $opSecrets.password -AsPlainText -Force));"
 )
 _INVOKE = (
-    "$r=Invoke-Command -VMName $q.vm -Credential $winlabkitCredential -ErrorAction Stop "
-    "-ArgumentList $q.script,$winlabkitSecrets.secret -ScriptBlock {"
-    "param($source,$winlabkitSecret);$ProgressPreference='SilentlyContinue';$ErrorActionPreference='Stop';"
+    "$r=Invoke-Command -VMName $q.vm -Credential $opCredential -ErrorAction Stop "
+    "-ArgumentList $q.script,$opSecrets.secret -ScriptBlock {"
+    "param($source,$opSecret);$ProgressPreference='SilentlyContinue';$ErrorActionPreference='Stop';"
     "try{$out=& ([scriptblock]::Create($source))|Out-String -Width 32767;"
     "[pscustomobject]@{exit=0;out=$out;err=''}}"
     "catch{[pscustomobject]@{exit=1;out='';err=$_.Exception.Message}}};"
     "[Console]::Out.Write([string]$r.out);if($r.err){[Console]::Error.WriteLine([string]$r.err)};"
     "exit [int]$r.exit"
 )
-_SESSION = "$p=New-PSSession -VMName $q.vm -Credential $winlabkitCredential -ErrorAction Stop;"
-_STAGE = "Join-Path ([IO.Path]::GetTempPath()) ('winlabkit-'+[guid]::NewGuid().ToString('N'))"
+_SESSION = "$p=New-PSSession -VMName $q.vm -Credential $opCredential -ErrorAction Stop;"
+_STAGE = "Join-Path ([IO.Path]::GetTempPath()) ('transfer-'+[guid]::NewGuid().ToString('N'))"
 _INLINE_THRESHOLD = 10 * 1024**2
 
 
@@ -107,7 +107,7 @@ class PowerShellDirectSession:
         Args:
             script: Guest program text, delivered as data rather than code.
             max_output: Maximum combined captured output in bytes.
-            secret: Value exposed in the guest as ``$winlabkitSecret``.
+            secret: Value exposed in the guest as ``$opSecret``.
 
         Raises:
             ValueError: The program is empty or contains NUL.
@@ -173,7 +173,7 @@ class PowerShellDirectSession:
         script = (
             "$d=[IO.Path]::GetDirectoryName($q.destination);"
             "if($d -and -not (Test-Path $d)){[IO.Directory]::CreateDirectory($d)|Out-Null};"
-            "[IO.File]::WriteAllBytes($q.destination,[Convert]::FromBase64String($winlabkitSecret))"
+            "[IO.File]::WriteAllBytes($q.destination,[Convert]::FromBase64String($opSecret))"
         )
         result = self.powershell(
             ps_options({"destination": destination}) + script,

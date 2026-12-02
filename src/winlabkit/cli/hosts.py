@@ -49,7 +49,7 @@ def run_attach(args: argparse.Namespace, out: Output) -> int:
     """Launch WinDbg for a host's recorded KDNET settings, or for an explicit COM pipe."""
     require("windbgAttach")
     if args.pipe:
-        command = launch_windbg(pipe=args.pipe)
+        command = launch_windbg(pipe=args.pipe, target_ip=args.target_ip)
         out.result({"debugger": "started", "command": command})
         return 0
     with ProfileStore(store_path(args.store)) as store:
@@ -63,23 +63,35 @@ def run_attach(args: argparse.Namespace, out: Output) -> int:
             store.record_debug(name, {"transport": "net", "port": port}, key)
     if not port or not key:
         raise ValueError("No KDNET Port Or Key Found; Run kernel-debug enable First Or Pass --port And --key")
-    command = launch_windbg(port=port, key=key)
+    if not settings.get("debuggerIp") and not args.target_ip:
+        raise ValueError("KDNET Listen Mode Requires --target-ip With The Debugger Transport Address")
+    command = launch_windbg(port=port, key=key, target_ip=args.target_ip)
     out.result({"host": settings["host"], "debugger": "started", "command": command})
     return 0
 
 
 def record_debug(args: argparse.Namespace, target: Target, value: dict[str, Any]) -> None:
     """Save the kernel debug state a ``kernel-debug`` command reported, with any new KDNET key."""
-    applied: dict[str, Any] = {"enabled": value.get("debug") == "Yes"}
+    applied: dict[str, Any] = {"enabled": value.get("debug") == "Yes", "network": value.get("network")}
     if args.debug_action == "enable" and not args.serial:
         applied |= {
             "transport": "net",
-            "debuggerIp": args.host_ip,
+            "debuggerIp": value.get("settings", {}).get("hostip")
+            or value.get("settings", {}).get("hostipv6")
+            or args.host_ip,
             "port": args.debug_port,
-            "busParams": args.bus_params,
+            "busParams": value.get("settings", {}).get("busparams") or args.bus_params,
         }
     elif args.debug_action == "enable" and args.serial:
         applied |= {"transport": "serial", "debugPort": args.com_port, "baudRate": args.baud_rate}
+    elif args.debug_action == "listen":
+        settings = value.get("settings", {})
+        applied |= {
+            "transport": "net",
+            "debuggerIp": "",
+            "port": int(settings.get("port", 5364)),
+            "busParams": settings.get("busparams"),
+        }
     with ProfileStore(store_path(args.store)) as store:
         name = _ensure(args, store, target, value)
         store.record_debug(name, applied, value.get("key"))

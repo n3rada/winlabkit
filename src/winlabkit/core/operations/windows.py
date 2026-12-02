@@ -277,7 +277,7 @@ class WindowsOperations:
         r"""Describe the machine for the lab database without changing it.
 
         Returns the computer name, OS build and UBR, architecture, last boot,
-        Secure Boot, BitLocker, Defender versions, addresses, installed hotfixes,
+        Secure Boot, BitLocker, Defender versions, network interfaces and routes, installed hotfixes,
         and version plus SHA-256 of each named driver; see ``scripts/host_inventory.ps1``.
 
         Args:
@@ -287,7 +287,12 @@ class WindowsOperations:
             not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\.sys", d, re.I) for d in drivers
         ):
             raise ValueError("Drivers Must Be Up To 64 Binary Names Such As srv2.sys")
-        value = self.session.powershell_json(ps_options({"drivers": list(drivers)}) + packaged_script("host_inventory"))
+        value = self.session.powershell_json(
+            ps_options({"drivers": list(drivers)})
+            + packaged_script("network_helpers")
+            + packaged_script("network_inventory")
+            + packaged_script("host_inventory")
+        )
         if not isinstance(value, dict) or not value.get("computerName"):
             raise RuntimeError("Invalid Host Inventory Response")
         return value

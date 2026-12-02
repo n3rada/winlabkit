@@ -6,7 +6,7 @@ $runLevelNames = @{0='Limited';1='Highest'}
 $logonTypeNames = @{0='None';1='Password';2='S4U';3='InteractiveToken';4='Group';5='ServiceAccount';6='InteractiveTokenOrPassword'}
 
 $task = Get-ScheduledTask -TaskPath $q.taskPath -TaskName $q.taskName -ErrorAction SilentlyContinue
-if (-not $task) { throw 'winlabkit: Scheduled Task Not Found' }
+if (-not $task) { throw 'operation: Scheduled Task Not Found' }
 
 $s = [int]$task.State
 $rl = [int]$task.Principal.RunLevel

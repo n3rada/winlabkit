@@ -100,15 +100,15 @@ class ProcessMonitor:
         """Begin capturing all file, registry, process, and network events."""
         return self.session.powershell_json(
             ps_options(self._options(procmon, name))
-            + "$task='winlabkit-procmon-'+$q.name;$pml=Join-Path $env:SystemRoot ('Temp\\winlabkit-'+$q.name+'.pml');"
-            "if(Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue){throw 'winlabkit: Capture Already Running'};"
-            "if(Test-Path -LiteralPath $pml){throw 'winlabkit: Capture File Already Exists'};"
+            + "$task='procmon-'+$q.name;$pml=Join-Path $env:SystemRoot ('Temp\\capture-'+$q.name+'.pml');"
+            "if(Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue){throw 'operation: Capture Already Running'};"
+            "if(Test-Path -LiteralPath $pml){throw 'operation: Capture File Already Exists'};"
             "$a=New-ScheduledTaskAction -Execute $q.procmon -Argument ('/AcceptEula /Quiet /Minimized /BackingFile \"'+$pml+'\"');"
             "$p=New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest;"
             "Register-ScheduledTask -TaskName $task -Action $a -Principal $p -Force|Out-Null;Start-ScheduledTask -TaskName $task;"
             "$deadline=(Get-Date).AddSeconds(30);while(-not(Test-Path -LiteralPath $pml) -and (Get-Date) -lt $deadline)"
             "{Start-Sleep -Milliseconds 500};if(-not(Test-Path -LiteralPath $pml)){"
-            "Unregister-ScheduledTask -TaskName $task -Confirm:$false;throw 'winlabkit: Process Monitor Did Not Start'};"
+            "Unregister-ScheduledTask -TaskName $task -Confirm:$false;throw 'operation: Process Monitor Did Not Start'};"
             "[pscustomobject]@{computerName=$env:COMPUTERNAME;capture=$q.name;path=$pml}|ConvertTo-Json -Compress"
         )
 
@@ -121,13 +121,13 @@ class ProcessMonitor:
             raise FileExistsError("Capture Destination Already Exists")
         stopped = self.session.powershell_json(
             ps_options(self._options(procmon, name))
-            + "$task='winlabkit-procmon-'+$q.name;$pml=Join-Path $env:SystemRoot ('Temp\\winlabkit-'+$q.name+'.pml');"
-            "if(-not(Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue)){throw 'winlabkit: No Capture Is Running'};"
+            + "$task='procmon-'+$q.name;$pml=Join-Path $env:SystemRoot ('Temp\\capture-'+$q.name+'.pml');"
+            "if(-not(Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue)){throw 'operation: No Capture Is Running'};"
             "& $q.procmon /AcceptEula /Terminate|Out-Null;$deadline=(Get-Date).AddSeconds(120);"
             "while((Get-ScheduledTask -TaskName $task).State -eq 'Running' -and (Get-Date) -lt $deadline){Start-Sleep 1};"
             "Unregister-ScheduledTask -TaskName $task -Confirm:$false;$ready=$false;"
             "while(-not $ready -and (Get-Date) -lt $deadline){try{[IO.File]::Open($pml,'Open','Read','None').Close();"
-            "$ready=$true}catch{Start-Sleep 1}};if(-not $ready){throw 'winlabkit: Capture File Is Still In Use'};"
+            "$ready=$true}catch{Start-Sleep 1}};if(-not $ready){throw 'operation: Capture File Is Still In Use'};"
             "[pscustomobject]@{computerName=$env:COMPUTERNAME;path=$pml;bytes=(Get-Item -LiteralPath $pml).Length}"
             "|ConvertTo-Json -Compress"
         )

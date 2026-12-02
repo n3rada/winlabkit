@@ -56,6 +56,19 @@ uv sync
 uv run winlabkit --help
 ```
 
+## Development
+
+Install the locked development dependencies and run the offline test suite:
+
+```shell
+uv sync --locked --group dev
+uv run --locked pytest
+uv run --locked ruff check .
+uv build
+```
+
+Tests use isolated temporary application state and mock outbound connections. Local PowerShell script tests run when `pwsh` is on `PATH`; set `TEST_PWSH` to select another executable. Those tests use controlled Windows cmdlet fixtures and skip when PowerShell is unavailable.
+
 ## Requirements
 
 - Python 3.12+
@@ -68,22 +81,24 @@ winlabkit runs on Windows, Linux, and macOS (Intel and Apple silicon). `uv run w
 
 | Capability | Windows | Linux / macOS |
 |---|---|---|
-| SSH, WinRM, EC2 | Yes | Yes |
+| SSH, WinRM, WMI, EC2 | Yes | Yes |
 | `--local` target, local Hyper-V, PowerShell Direct, `vm copy`, `vm console`, `kernel-debug attach` | Yes | No; reach Hyper-V guests through a Windows host with `--hyperv-profile` |
 
 [Sysinternals](https://learn.microsoft.com/sysinternals/downloads/sysinternals-suite) tools are chosen to match each target's architecture (x86, x64, or ARM64).
 
 ## Choose A Target
 
-Every command acts on exactly one target:
+Remote commands accept the hostname or IP address first: `winlabkit HOST --username USER --password 'PASSWORD' host collect`. The explicit `--host HOST` form remains available. Commands select exactly one target:
+
+Once a profile is saved, `winlabkit HOST host collect` automatically reuses the unique profile for that exact host. Use `--username` and `--domain` to narrow multiple matches, or choose `--profile NAME` explicitly.
 
 | Option | Target | Transport |
 |---|---|---|
-| `--host HOST` | A remote Windows machine | SSH (default), or `--transport winrm` for WinRM/NTLM |
+| `--host HOST` | A remote Windows machine | SSH by default; `--transport winrm`, `wmi`, or `auto` are also available |
 | `--local` | This Windows machine | Local `powershell.exe`; auto-elevates via [native sudo](docs/targets.md#elevation-with-native-sudo) when available |
 | `--vm NAME` | A Hyper-V guest | SSH to its reported IP, or `--vm-transport direct` for PowerShell Direct |
 
-Credentials come from explicit sources: `--password-env VAR`, `--ask-password`, `--identity KEY`, `--nt-hash-env VAR`, `--credentials-file FILE`, or a saved profile. See [Targets And Transports](docs/targets.md) for WinRM, Hyper-V routing, and elevation details.
+Credentials come from explicit sources: `--password PASSWORD`, `--password-env VAR`, `--ask-password`, `--identity KEY`, `--hashes LM:NT`, `--nt-hash-env VAR`, `--aes-key KEY`, `--ccache FILE`, `--credentials-file FILE`, or a saved profile. See [Connection Selection](docs/connections.md) for NTLM and Kerberos examples and [Targets And Transports](docs/targets.md) for WinRM, Hyper-V routing, and elevation details.
 
 ### Lab Defaults
 
@@ -111,6 +126,7 @@ Customize them with `vm defaults init` (persisted under `<data>/defaults/`; `vm 
 | **File Transfer** | get, put, pull, push over any transport | [files](docs/files.md) |
 | **Sysinternals** | ProcDump, Sigcheck, Handle, Process Monitor, System Informer | [sysinternals](docs/sysinternals.md) |
 | **SQL Server** | Query, inspect, and run actions via mssqlclient-ng | [mssql](docs/mssql.md) |
+| **Connections** | Check one host's management ports; select SSH, WinRM, or WMI automatically | [connections](docs/connections.md) |
 | **Activation and Media** | MAS activation, ISO downloads, product keys | [activation](docs/activation.md) |
 | **Local Users** | Create, list, and remove accounts | [users](docs/users.md) |
 | **Services** | List, inspect, start, stop, and restart | [services](docs/services.md) |

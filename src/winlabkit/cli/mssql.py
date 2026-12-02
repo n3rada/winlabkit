@@ -5,8 +5,6 @@
 from __future__ import annotations
 
 # Built-in imports
-import os
-from getpass import getpass
 from typing import TYPE_CHECKING
 
 # External library imports
@@ -15,6 +13,7 @@ from mssqlclient_ng import MssqlError
 
 # Local application/library specific imports
 from ..core.transports.mssql import MssqlTransport, MssqlTransportConfig
+from .arguments import resolve_credentials
 
 if TYPE_CHECKING:
     import argparse
@@ -24,26 +23,8 @@ if TYPE_CHECKING:
 
 def _build_config(arguments: argparse.Namespace) -> MssqlTransportConfig:
     """Build an MSSQL transport config from parsed CLI arguments."""
-    password = ""
-    if arguments.password_env:
-        value = os.environ.get(arguments.password_env)
-        if not value:
-            raise ValueError(f"Environment Variable {arguments.password_env} Is Empty Or Not Set")
-        password = value
-    elif arguments.ask_password:
-        password = getpass("Password: ")
-
-    hashes = None
-    if arguments.nt_hash_env:
-        hashes = os.environ.get(arguments.nt_hash_env)
-        if not hashes:
-            raise ValueError(f"Environment Variable {arguments.nt_hash_env} Is Empty Or Not Set")
-
-    aes_key = None
-    if arguments.aes_key_env:
-        aes_key = os.environ.get(arguments.aes_key_env)
-        if not aes_key:
-            raise ValueError(f"Environment Variable {arguments.aes_key_env} Is Empty Or Not Set")
+    credentials = resolve_credentials(arguments, protocol=True)
+    hashes = f"{credentials.lm_hash}:{credentials.nt_hash}" if credentials.nt_hash else None
 
     impersonation = tuple(arguments.impersonate) if getattr(arguments, "impersonate", None) else ()
 
@@ -53,15 +34,15 @@ def _build_config(arguments: argparse.Namespace) -> MssqlTransportConfig:
     return MssqlTransportConfig(
         host=arguments.host,
         port=arguments.port or 1433,
-        username=arguments.username or "",
-        password=password,
-        domain=arguments.domain or "",
+        username=credentials.username,
+        password=credentials.password,
+        domain=credentials.domain,
         database=getattr(arguments, "database", None),
         windows_auth=getattr(arguments, "windows_auth", False),
         hashes=hashes,
-        aes_key=aes_key,
-        kerberos=arguments.kerberos,
-        kdc_host=arguments.kdc_host,
+        aes_key=credentials.aes_key or None,
+        kerberos=credentials.kerberos,
+        kdc_host=credentials.kdc_host,
         impersonation_chain=impersonation,
     )
 
@@ -96,7 +77,7 @@ def run_mssql(arguments: argparse.Namespace, out: Output) -> int:
             if arguments.mssql_action == "run":
                 action_name = arguments.action_name
                 action_args = " ".join(arguments.action_args) if arguments.action_args else ""
-                logger.info("Running Action: {} {}", action_name, action_args)
+                logger.info("Running Action: {}", action_name)
                 result = transport.action(action_name, action_args)
                 if result is None:
                     return 0
@@ -110,7 +91,7 @@ def run_mssql(arguments: argparse.Namespace, out: Output) -> int:
                 return 0
 
     except MssqlError as error:
-        logger.error("MSSQL Operation Failed: {}", str(error))
+        logger.error("MSSQL Operation Failed: {}", type(error).__name__)
         return 1
 
     return 0

@@ -8,7 +8,7 @@ switch ($action) {
     'start'   { Start-Service -Name $name -ErrorAction Stop }
     'stop'    { Stop-Service -Name $name -Force -ErrorAction Stop }
     'restart' { Restart-Service -Name $name -Force -ErrorAction Stop }
-    default   { throw "winlabkit: Unknown Service Action $action" }
+    default   { throw "operation: Unknown Service Action $action" }
 }
 $svc = Get-Service -Name $name -ErrorAction Stop
 ConvertTo-Json -Compress -InputObject @{

@@ -15,17 +15,17 @@ from typing import Any
 # https://learn.microsoft.com/powershell/module/microsoft.powershell.core/about/about_powershell_exe
 # It reads the real program from standard input so the program never appears in argv.
 # An optional secret follows the program after one NUL character and is exposed only as
-# $winlabkitSecret. Script Block Logging records script text, so secrets must never be
+# $opSecret. Script Block Logging records script text, so secrets must never be
 # part of the program itself.
 _LAUNCHER = (
     "[Console]::InputEncoding=[System.Text.UTF8Encoding]::new($false);"
-    "$winlabkitInput=[Console]::In.ReadToEnd();$winlabkitSecret=$null;"
-    "$winlabkitSplit=$winlabkitInput.IndexOf([char]0);"
-    "if($winlabkitSplit -ge 0){$winlabkitSecret=$winlabkitInput.Substring($winlabkitSplit+1);"
-    "$winlabkitInput=$winlabkitInput.Substring(0,$winlabkitSplit)};"
-    "& ([scriptblock]::Create($winlabkitInput))"
+    "$opInput=[Console]::In.ReadToEnd();$opSecret=$null;"
+    "$opSplit=$opInput.IndexOf([char]0);"
+    "if($opSplit -ge 0){$opSecret=$opInput.Substring($opSplit+1);"
+    "$opInput=$opInput.Substring(0,$opSplit)};"
+    "& ([scriptblock]::Create($opInput))"
 )
-SECRET_VARIABLE = "$winlabkitSecret"
+SECRET_VARIABLE = "$opSecret"
 POWERSHELL_ARGUMENTS = (
     "-NoLogo",
     "-NoProfile",
@@ -67,7 +67,7 @@ def program(script: str, secret: str | None = None) -> bytes:
 
     Args:
         script: PowerShell source to run inside the wrapper.
-        secret: Optional value exposed to the script as ``$winlabkitSecret``.
+        secret: Optional value exposed to the script as ``$opSecret``.
             It travels after the program on standard input and is never part
             of the program text.
 
@@ -96,9 +96,9 @@ def decode_json(stdout: bytes) -> Any:
     return json.loads(stdout.decode("utf-8-sig").strip())
 
 
-# Packaged scripts report expected failures as "winlabkit: <Message>". Only that exact,
+# Packaged scripts report expected failures as "operation: <Message>". Only that exact,
 # narrow form is surfaced; all other remote text stays out of exception messages.
-_KNOWN_ERROR = re.compile(r"^winlabkit: ([A-Za-z0-9][A-Za-z0-9 .,;:'()/_-]{0,159})\r?$", re.MULTILINE)
+_KNOWN_ERROR = re.compile(r"^operation: ([A-Za-z0-9][A-Za-z0-9 .,;:'()/_-]{0,159})\r?$", re.MULTILINE)
 
 
 class RemoteError(RuntimeError):

@@ -22,7 +22,17 @@ STRING_FIELDS = (
     PATH_FIELDS
     | SECRET_FIELDS
     | GUEST_FIELDS
-    | {"host", "username", "domain", "password_env", "nt_hash_env", "aes_key_env", "server_name", "kdc_host"}
+    | {
+        "host",
+        "username",
+        "domain",
+        "transport",
+        "password_env",
+        "nt_hash_env",
+        "aes_key_env",
+        "server_name",
+        "kdc_host",
+    }
 )
 # Windows mandatory integrity levels, keyed to their label SIDs (S-1-16-<RID>).
 INTEGRITY_LEVELS = {"untrusted": 0, "low": 4096, "medium": 8192, "high": 12288, "system": 16384}
@@ -137,6 +147,11 @@ def validate_profile(values: dict[str, Any]) -> None:
             raise ValueError("Invalid Profile Field Type")
     if "host" in values:
         validate_host(values["host"])
+    if values.get("transport", "ssh") not in ("ssh", "winrm", "wmi", "auto"):
+        raise ValueError("Invalid Host Transport")
+    for key in ("server_name", "kdc_host"):
+        if values.get(key):
+            validate_host(values[key])
     if "host" in values and "vm" in values:
         raise ValueError("A Profile Targets Either A Host Or A VM")
     if "vm" in values:

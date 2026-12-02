@@ -109,7 +109,7 @@ class ShareOperations:
             raise ValueError("Invalid Share Name")
         return self.session.powershell_json(
             ps_options({"name": name})
-            + "if(-not(Get-SmbShare -Name $q.name -ErrorAction SilentlyContinue)){throw 'winlabkit: Share Not Found'};"
+            + "if(-not(Get-SmbShare -Name $q.name -ErrorAction SilentlyContinue)){throw 'operation: Share Not Found'};"
             "Remove-SmbShare -Name $q.name -Force -ErrorAction Stop;"
             "[pscustomobject]@{computerName=$env:COMPUTERNAME;removed=$q.name}|ConvertTo-Json -Compress"
         )

@@ -84,7 +84,8 @@ if ($wingetCmd) {
     bitLocker    = $bitLocker
     defender     = $defender
     addresses    = $addresses
+    network      = Get-TargetNetworkInventory
     hotfixes     = $hotfixes
     drivers      = $drivers
     winget       = $wingetInfo
-} | ConvertTo-Json -Depth 5 -Compress
+} | ConvertTo-Json -Depth 10 -Compress

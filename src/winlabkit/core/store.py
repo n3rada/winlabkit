@@ -96,6 +96,16 @@ CREATE TABLE IF NOT EXISTS host_verifier (
     drivers    TEXT NOT NULL DEFAULT '[]',
     updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS host_debug_network (
+    host        TEXT PRIMARY KEY REFERENCES hosts(name) ON DELETE CASCADE,
+    snapshot    TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS host_network (
+    host        TEXT PRIMARY KEY REFERENCES hosts(name) ON DELETE CASCADE,
+    snapshot    TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS host_tools (
     host       TEXT NOT NULL REFERENCES hosts(name) ON DELETE CASCADE,
     tool       TEXT NOT NULL,
@@ -268,6 +278,27 @@ class ProfileStore:
         """Return every profile name in sorted order."""
         return [row[0] for row in self._db().execute("SELECT name FROM profiles ORDER BY name")]
 
+    def matching_profiles(self, host: str, *, username: str | None = None, domain: str | None = None) -> list[str]:
+        """Find profiles for an exact endpoint without decrypting credentials.
+
+        Args:
+            host: Explicit target string; aliases and DNS are not resolved.
+            username: Optional exact account-name filter.
+            domain: Optional exact domain filter.
+
+        Returns:
+            Matching profile names in sorted order. The caller must resolve
+            ambiguity before loading any profile's secrets.
+        """
+        rows = self._db().execute("SELECT name, username, domain, settings FROM profiles ORDER BY name")
+        return [
+            name
+            for name, account, realm, settings in rows
+            if json.loads(settings).get("host") == host
+            and (username is None or account == username)
+            and (domain is None or realm == domain)
+        ]
+
     def describe(self, name: str) -> dict[str, Any]:
         """Return identity columns, settings, and stored secret names, never their values."""
         row = self._row(name)
@@ -390,7 +421,7 @@ class ProfileStore:
     ) -> str:
         """Upsert a host from ``scripts/host_inventory.ps1`` output and return its name.
 
-        Addresses and hotfixes are replaced; drivers are upserted by name, so
+        Network snapshots, addresses, and hotfixes are replaced; drivers are upserted by name, so
         earlier driver versions for other names are kept.
         """
         if kind not in HOST_KINDS:
@@ -431,6 +462,11 @@ class ProfileStore:
                 ),
             )
             connection.execute("DELETE FROM host_addresses WHERE host = ?", (host,))
+            if inventory.get("network") is not None:
+                connection.execute(
+                    "INSERT OR REPLACE INTO host_network (host, snapshot, updated_at) VALUES (?, ?, ?)",
+                    (host, json.dumps(inventory["network"], ensure_ascii=True), now),
+                )
             connection.executemany(
                 "INSERT OR REPLACE INTO host_addresses (host, address, interface, prefix, family) VALUES (?, ?, ?, ?, ?)",
                 [
@@ -497,6 +533,11 @@ class ProfileStore:
                 connection.execute(
                     "INSERT OR REPLACE INTO host_secrets (host, field, scheme, value) VALUES (?, 'kdnet_key', ?, ?)",
                     (host, box.scheme, box.seal(key.encode("utf-8"), _host_context(host, "kdnet_key"))),
+                )
+            if settings.get("network") is not None:
+                connection.execute(
+                    "INSERT OR REPLACE INTO host_debug_network (host, snapshot, updated_at) VALUES (?, ?, ?)",
+                    (host, json.dumps(settings["network"]), now),
                 )
 
     def record_verifier(self, host: str, *, flags: int | None, drivers: tuple[str, ...], standard: bool) -> None:
@@ -675,6 +716,9 @@ class ProfileStore:
             result["defender"] = json.loads(host["defender"]) if host["defender"] else None
             result["winget"] = json.loads(host["winget"]) if host["winget"] else None
             result["addresses"] = rows("SELECT * FROM host_addresses WHERE host = ? ORDER BY family, address")
+            network = db.execute("SELECT snapshot, updated_at FROM host_network WHERE host = ?", (name,)).fetchone()
+            result["network"] = json.loads(network[0]) if network else None
+            result["networkCollectedAt"] = network[1] if network else None
             result["hotfixes"] = rows("SELECT * FROM host_hotfixes WHERE host = ? ORDER BY installed_on, id")
             result["drivers"] = rows("SELECT * FROM host_drivers WHERE host = ? ORDER BY name")
             result["tools"] = rows("SELECT * FROM host_tools WHERE host = ? ORDER BY tool")
@@ -690,6 +734,8 @@ class ProfileStore:
                 for share in rows("SELECT * FROM host_shares WHERE host = ? ORDER BY name")
             ]
             result["debug"] = without_host(debug) if debug else None
+            network = db.execute("SELECT snapshot FROM host_debug_network WHERE host = ?", (name,)).fetchone()
+            result["debugNetwork"] = json.loads(network[0]) if network else None
             result["verifier"] = (
                 {
                     "flags": verifier["flags"],

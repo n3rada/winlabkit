@@ -196,7 +196,7 @@ class HyperVOperations:
         https://learn.microsoft.com/powershell/module/hyper-v/get-vm
         """
         rows = self._run(
-            "$rows=@(Get-VM|Sort-Object Name|ForEach-Object{ConvertTo-WinlabkitVM $_});"
+            "$rows=@(Get-VM|Sort-Object Name|ForEach-Object{ConvertTo-TargetVM $_});"
             "ConvertTo-Json -InputObject $rows -Depth 4 -Compress"
         )
         return rows if isinstance(rows, list) else []
@@ -243,8 +243,8 @@ class HyperVOperations:
         """
         return self._vm(
             name,
-            "$vm=Get-WinlabkitVM $q.name;Start-VM -VM $vm -ErrorAction Stop;"
-            "ConvertTo-WinlabkitVM (Get-VM -Id $vm.Id)|ConvertTo-Json -Compress",
+            "$vm=Get-TargetVM $q.name;Start-VM -VM $vm -ErrorAction Stop;"
+            "ConvertTo-TargetVM (Get-VM -Id $vm.Id)|ConvertTo-Json -Compress",
         )
 
     def stop(self, name: str, *, turn_off: bool = False) -> dict[str, Any]:
@@ -254,9 +254,9 @@ class HyperVOperations:
         """
         return self._vm(
             name,
-            "$vm=Get-WinlabkitVM $q.name;$a=@{VM=$vm;Force=$true;ErrorAction='Stop'};"
+            "$vm=Get-TargetVM $q.name;$a=@{VM=$vm;Force=$true;ErrorAction='Stop'};"
             "if($q.turnOff){$a.TurnOff=$true};Stop-VM @a;"
-            "ConvertTo-WinlabkitVM (Get-VM -Id $vm.Id)|ConvertTo-Json -Compress",
+            "ConvertTo-TargetVM (Get-VM -Id $vm.Id)|ConvertTo-Json -Compress",
             turnOff=bool(turn_off),
         )
 
@@ -275,7 +275,7 @@ class HyperVOperations:
         """
         rows = self._vm(
             name,
-            "$vm=Get-WinlabkitVM $q.name;$rows=@(Get-VMSnapshot -VM $vm|Sort-Object CreationTime|ForEach-Object{"
+            "$vm=Get-TargetVM $q.name;$rows=@(Get-VMSnapshot -VM $vm|Sort-Object CreationTime|ForEach-Object{"
             "[pscustomobject]@{name=$_.Name;id=$_.Id.ToString();createdAt=$_.CreationTime.ToUniversalTime()"
             ".ToString('o');parent=$_.ParentSnapshotName;type=$_.SnapshotType.ToString()}});"
             "ConvertTo-Json -InputObject $rows -Compress",
@@ -289,9 +289,9 @@ class HyperVOperations:
         """
         return self._vm(
             name,
-            "$vm=Get-WinlabkitVM $q.name;"
+            "$vm=Get-TargetVM $q.name;"
             "if(@(Get-VMSnapshot -VM $vm -Name $q.checkpoint -ErrorAction SilentlyContinue).Count)"
-            "{throw 'winlabkit: Checkpoint Already Exists'};"
+            "{throw 'operation: Checkpoint Already Exists'};"
             "Checkpoint-VM -VM $vm -SnapshotName $q.checkpoint -ErrorAction Stop;"
             "[pscustomobject]@{name=$vm.Name;checkpoint=$q.checkpoint}|ConvertTo-Json -Compress",
             checkpoint=validate_vm_name(checkpoint),
@@ -304,9 +304,9 @@ class HyperVOperations:
         """
         return self._vm(
             name,
-            "$vm=Get-WinlabkitVM $q.name;$c=Get-WinlabkitCheckpoint $vm $q.checkpoint;"
+            "$vm=Get-TargetVM $q.name;$c=Get-TargetCheckpoint $vm $q.checkpoint;"
             "Restore-VMSnapshot -VMSnapshot $c -Confirm:$false -ErrorAction Stop;"
-            "ConvertTo-WinlabkitVM (Get-VM -Id $vm.Id)|ConvertTo-Json -Compress",
+            "ConvertTo-TargetVM (Get-VM -Id $vm.Id)|ConvertTo-Json -Compress",
             checkpoint=validate_vm_name(checkpoint),
         )
 
@@ -317,7 +317,7 @@ class HyperVOperations:
         """
         return self._vm(
             name,
-            "$vm=Get-WinlabkitVM $q.name;$c=Get-WinlabkitCheckpoint $vm $q.checkpoint;"
+            "$vm=Get-TargetVM $q.name;$c=Get-TargetCheckpoint $vm $q.checkpoint;"
             "Remove-VMSnapshot -VMSnapshot $c -ErrorAction Stop;"
             "[pscustomobject]@{name=$vm.Name;removed=$q.checkpoint}|ConvertTo-Json -Compress",
             checkpoint=validate_vm_name(checkpoint),
@@ -337,7 +337,7 @@ class HyperVOperations:
         """
         return self._vm(
             name,
-            "$vm=Get-WinlabkitVM $q.name;$id=$vm.Id.ToString();"
+            "$vm=Get-TargetVM $q.name;$id=$vm.Id.ToString();"
             "$events=@(Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Hyper-V-Worker-Admin';"
             "StartTime=[DateTime]::Parse($q.since).ToUniversalTime()} -MaxEvents 2000 -ErrorAction SilentlyContinue|"
             "Where-Object{$_.Message -match [regex]::Escape($id) -and ($_.Level -le 2 -or $_.Id -eq 18514)}|ForEach-Object{"
@@ -371,16 +371,16 @@ class HyperVOperations:
         stage = remote_path(
             self.session.powershell_json(
                 "[pscustomobject]@{path=(Join-Path ([IO.Path]::GetTempPath()) "
-                "('winlabkit-'+[guid]::NewGuid().ToString('N')))}|ConvertTo-Json -Compress"
+                "('transfer-'+[guid]::NewGuid().ToString('N')))}|ConvertTo-Json -Compress"
             )["path"]
         )
         try:
             self.session.put(source, stage)
             return self._vm(
                 name,
-                "$vm=Get-WinlabkitVM $q.name;"
+                "$vm=Get-TargetVM $q.name;"
                 "$gsi=Get-VMIntegrationService -VM $vm|Where-Object{$_.Id -like ('*\\'+$q.service)};"
-                "if(-not $gsi -or -not $gsi.Enabled){throw 'winlabkit: Guest Service Interface Is Disabled For This VM'};"
+                "if(-not $gsi -or -not $gsi.Enabled){throw 'operation: Guest Service Interface Is Disabled For This VM'};"
                 "$a=@{VM=$vm;SourcePath=$q.stage;DestinationPath=$q.destination;FileSource='Host';"
                 "CreateFullPath=$true;ErrorAction='Stop'};if($q.force){$a.Force=$true};Copy-VMFile @a;"
                 "[pscustomobject]@{name=$vm.Name;destination=$q.destination;bytes=(Get-Item -LiteralPath $q.stage).Length}"

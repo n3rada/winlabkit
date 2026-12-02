@@ -25,6 +25,16 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
 
+class UnknownHostKeyError(paramiko.SSHException):
+    """Require explicit acceptance of an unknown SSH host key."""
+
+
+class _RejectUnknownHostKey(paramiko.MissingHostKeyPolicy):
+    def missing_host_key(self, client: paramiko.SSHClient, hostname: str, key: paramiko.PKey) -> None:
+        """Reject an unrecognized server without including its response in errors."""
+        raise UnknownHostKeyError("Unknown SSH Host Key; Select --accept-new To Trust A New Key")
+
+
 @dataclass(frozen=True, slots=True)
 class SshConfig:
     """Describe one explicitly selected SSH endpoint and its credentials."""
@@ -62,6 +72,7 @@ class WindowsSession:
     def __enter__(self) -> Self:
         """Verify the host key and authenticate the selected endpoint."""
         client = paramiko.SSHClient()
+        client.set_missing_host_key_policy(_RejectUnknownHostKey())
         client.load_system_host_keys()
         known = self.config.known_hosts.expanduser()
         if known.exists():
@@ -179,7 +190,7 @@ class WindowsSession:
         Args:
             script: Program text, delivered on standard input rather than argv.
             max_output: Maximum combined captured output in bytes.
-            secret: Value exposed as ``$winlabkitSecret``; sent after the
+            secret: Value exposed as ``$opSecret``; sent after the
                 program on standard input and never part of its text.
         """
         command = " ".join(("powershell.exe", *POWERSHELL_ARGUMENTS))

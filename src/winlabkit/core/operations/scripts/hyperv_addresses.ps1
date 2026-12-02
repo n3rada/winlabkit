@@ -1,7 +1,7 @@
 # Read guest addresses reported by Hyper-V integration services for one named VM.
 # Get-VMNetworkAdapter: https://learn.microsoft.com/powershell/module/hyper-v/get-vmnetworkadapter
 # Waits up to $q.wait seconds for a routable IPv4 address; never probes the network.
-$vm = Get-WinlabkitVM $q.name
+$vm = Get-TargetVM $q.name
 $deadline = [DateTime]::UtcNow.AddSeconds([double]$q.wait)
 while ($true) {
     $adapters = @(Get-VMNetworkAdapter -VM $vm | ForEach-Object {

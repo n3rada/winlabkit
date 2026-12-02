@@ -43,9 +43,9 @@ def _target_arguments(root: argparse.ArgumentParser) -> None:
     targets.add_argument("--host", help="Explicit Target Host")
     targets.add_argument(
         "--transport",
-        choices=("ssh", "winrm"),
+        choices=("ssh", "winrm", "wmi", "auto"),
         default="ssh",
-        help="Reach --host Over SSH (Default) Or WinRM With NTLM Credentials",
+        help="Reach --host Over SSH, WinRM, WMI, Or Automatically Select A Working Transport",
     )
     targets.add_argument("--local", action="store_true", help="Target This Windows Machine")
     targets.add_argument("--vm", help="Target A Hyper-V Guest By Exact Name")
@@ -64,9 +64,19 @@ def _connection_arguments(root: argparse.ArgumentParser) -> None:
     root.add_argument("--timeout", type=float, default=60, help="Whole-Operation Deadline In Seconds")
     root.add_argument("--credentials-file", type=Path, help="Owner-Only JSON Credential File")
     passwords = root.add_mutually_exclusive_group()
+    passwords.add_argument("--password", help="Explicit Account Password")
     passwords.add_argument("--password-env", help="Environment Variable Holding The Password")
     passwords.add_argument("--ask-password", action="store_true", help="Prompt For The Password")
-    root.add_argument("--nt-hash-env", help="Environment Variable Holding NT Or LM:NT Hashes")
+    hashes = root.add_mutually_exclusive_group()
+    hashes.add_argument("--hashes", "-hashes", help="Explicit NT Or LM:NT Hashes")
+    hashes.add_argument("--nt-hash-env", help="Environment Variable Holding NT Or LM:NT Hashes")
+    aes = root.add_mutually_exclusive_group()
+    aes.add_argument("--aes-key", "-aesKey", help="Explicit Kerberos AES Key")
+    aes.add_argument("--aes-key-env", help="Environment Variable Holding A Kerberos AES Key")
+    root.add_argument("--kerberos", "-k", action="store_true", help="Use Explicit Kerberos Credentials")
+    root.add_argument("--kdc-host", "-dc-ip", help="Explicit Kerberos KDC Host")
+    root.add_argument("--server-name", help="Service Hostname For Kerberos; Network Traffic Uses --host")
+    root.add_argument("--ccache", type=Path, help="Explicit Kerberos Credential Cache")
     root.add_argument("--identity", type=Path, help="SSH Private Key File")
     root.add_argument("--known-hosts", type=Path, default=Path.home() / ".ssh/known_hosts", help="SSH Host-Key File")
     root.add_argument("--accept-new", action="store_true", help="Accept New SSH Keys; Reject Changed Keys")
@@ -98,6 +108,11 @@ def _profile_commands(commands: argparse._SubParsersAction) -> None:
 
 
 def _remote_commands(commands: argparse._SubParsersAction) -> None:
+    connect = commands.add_parser("connect", help="Check Standard Management And SQL Ports On The Selected Host")
+    connect.add_argument(
+        "--authenticate", action="store_true", help="Also Open The Selected Windows Transport And Read Identity"
+    )
+    _output(connect)
     execute = commands.add_parser("exec", help="Execute A Remote SSH Command")
     execute.add_argument("command")
     powershell = commands.add_parser("ps", help="Run PowerShell Source Through Standard Input")
@@ -189,11 +204,19 @@ def _debug_commands(commands: argparse._SubParsersAction) -> None:
     debug = commands.add_parser("kernel-debug", help="Read Or Configure Boot Kernel Debugging On The Target")
     debug_commands = debug.add_subparsers(dest="debug_action", required=True)
     _output(debug_commands.add_parser("status", help="Show Debug State Without The KDNET Key"))
+    _output(debug_commands.add_parser("listen", help="Remove The Fixed WinDbg Host; Retain The KDNET Key And Port"))
+    _output(debug_commands.add_parser("cleanup", help="Remove Stale KDNET Adapters While Kernel Debugging Is Off"))
+    network = debug_commands.add_parser("network", help="Inspect The Debug NIC's Current Network Configuration")
+    network.add_argument("--host-ip", default="", help="WinDbg Host Address; Auto-Detected For --vm Targets")
+    network.add_argument("--bus-params", default="", help="Optional Debug NIC bus.device.function")
+    _output(network)
     enable = debug_commands.add_parser("enable", help="Enable Kernel Debugging; Defaults To KDNET")
     enable.add_argument("--host-ip", default="", help="WinDbg Host Address; Auto-Detected For --vm Targets")
     enable.add_argument("--port", dest="debug_port", type=int, default=50000, help="Debugger Port 49152-65535")
     enable.add_argument("--key", default="", help="Explicit Key; BCDEdit Generates One When Omitted")
-    enable.add_argument("--bus-params", default="", help="Debug NIC bus.device.function")
+    enable.add_argument(
+        "--bus-params", default="", help="Debug NIC bus.device.function; Defaults To The Route To WinDbg"
+    )
     enable.add_argument("--serial", action="store_true", help="Use Serial Instead Of KDNET")
     enable.add_argument("--com-port", type=int, default=1, help="COM Port Number For --serial")
     enable.add_argument("--baud-rate", type=int, default=115200, help="Baud Rate For --serial")
@@ -204,6 +227,7 @@ def _debug_commands(commands: argparse._SubParsersAction) -> None:
     attach.add_argument("--pipe", help="Attach To A Hyper-V COM Pipe Instead, Such As Set By vm debug")
     attach.add_argument("--port", type=int, help="Override KDNET Port; Updates The Database")
     attach.add_argument("--key", help="Override KDNET Key; Updates The Database")
+    attach.add_argument("--target-ip", help="KDNET Target Address For A Debugger-Initiated Connection")
     verifier = commands.add_parser("verifier", help="Read Or Configure Driver Verifier On The Target")
     verifier_commands = verifier.add_subparsers(dest="verifier_action", required=True)
     _output(verifier_commands.add_parser("status", help="Show Settings That Apply After The Next Boot"))
@@ -469,9 +493,11 @@ def _mssql_commands(commands: argparse._SubParsersAction) -> None:
     mssql.add_argument("--database", help="Initial Database Context")
     mssql.add_argument("--windows-auth", action="store_true", help="Use Windows Authentication")
     mssql.add_argument("--impersonate", action="append", default=[], help="EXECUTE AS Login; Repeat For Cascading")
-    mssql.add_argument("--aes-key-env", help="Environment Variable Holding A Kerberos AES Key")
-    mssql.add_argument("--kerberos", action="store_true", help="Use Kerberos Authentication")
-    mssql.add_argument("--kdc-host", help="Explicit Kerberos KDC Host")
+    mssql.add_argument(
+        "--aes-key-env", default=argparse.SUPPRESS, help="Environment Variable Holding A Kerberos AES Key"
+    )
+    mssql.add_argument("--kerberos", action="store_true", default=argparse.SUPPRESS, help="Use Kerberos Authentication")
+    mssql.add_argument("--kdc-host", default=argparse.SUPPRESS, help="Explicit Kerberos KDC Host")
     mssql_commands = mssql.add_subparsers(dest="mssql_action", required=True)
     _output(mssql_commands.add_parser("info", help="Show Server Version, User, And Database"))
     query = mssql_commands.add_parser("query", help="Execute A SQL Query And Print Rows")
@@ -635,7 +661,11 @@ def build_parser() -> argparse.ArgumentParser:
     Returns:
         A parser that neither opens connections nor reads secrets.
     """
-    root = argparse.ArgumentParser(prog="winlabkit", description="Bounded Windows Connections And Evidence Collection")
+    root = argparse.ArgumentParser(
+        prog="winlabkit",
+        description="Bounded Windows Connections And Evidence Collection",
+        epilog="Remote Host Shortcut: winlabkit HOST [Connection Options] COMMAND",
+    )
     root.add_argument("--version", action="version", version=version("winlabkit"))
     root.add_argument("--store", type=Path, help="Explicit Profile Database; Default Is The XDG Data Directory")
     root.add_argument("--profile", help="Saved Profile Name")

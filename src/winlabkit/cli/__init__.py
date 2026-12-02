@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 # External library imports
 import paramiko
 from loguru import logger
+from winrm.exceptions import WinRMError
 
 # Local application/library specific imports
 from ..core.platform import detect
@@ -20,6 +21,7 @@ from ..core.sysinternals import suite_directory
 from ..core.utils.logbook import cli_logging
 from ..core.utils.powershell import RemoteError
 from .arguments import parse_arguments
+from .connections import run_connect
 from .hosts import run_attach, run_host
 from .hyperv import run_vm
 from .output import Output
@@ -85,6 +87,8 @@ def _run(arguments: argparse.Namespace, out: Output) -> int:
             return 0
         if arguments.action == "profile":
             return run_profile(arguments, out)
+        if arguments.action == "connect":
+            return run_connect(arguments, out)
         if arguments.action == "vm":
             return run_vm(arguments, out)
         if arguments.action == "host":
@@ -135,14 +139,14 @@ def _run(arguments: argparse.Namespace, out: Output) -> int:
         logger.error("{}", str(error))
         return 2
     except RemoteError as error:
-        # Messages come only from packaged scripts' "winlabkit:" errors.
+        # Messages come only from packaged scripts' "operation:" errors.
         logger.error("Remote Operation Failed: {}", str(error))
         if remediation := REMEDIATIONS.get(str(error)):
             logger.warning("{}", remediation)
         elif str(error).startswith("BCDEdit Failed"):
             logger.warning("BCDEdit Requires An Elevated Account On The Target; Run From An Elevated Terminal")
         return 1
-    except (OSError, RuntimeError, paramiko.SSHException) as error:
+    except (OSError, RuntimeError, paramiko.SSHException, WinRMError) as error:
         logger.error("Operation Failed: {}", type(error).__name__)
         return 1
 

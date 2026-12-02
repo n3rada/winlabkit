@@ -38,7 +38,7 @@ _VERIFY = (
     "$s=Get-AuthenticodeSignature -LiteralPath $_.FullName;"
     "$s.Status -ne 'Valid' -or $s.SignerCertificate.GetNameInfo('SimpleName',$false) -ne $q.signer});"
     "if($bad.Count){Remove-Item -LiteralPath $q.path -Recurse -Force;"
-    "throw 'winlabkit: Files Without A Valid Publisher Signature Were Removed'};"
+    "throw 'operation: Files Without A Valid Publisher Signature Were Removed'};"
     "[pscustomobject]@{computerName=$env:COMPUTERNAME;files=@(Get-ChildItem -LiteralPath $q.path -File).Count}"
     "|ConvertTo-Json -Compress"
 )

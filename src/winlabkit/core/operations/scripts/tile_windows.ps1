@@ -24,7 +24,7 @@ $screen = if ($q.screen -ne $null) {
 } else {
     [System.Windows.Forms.Screen]::PrimaryScreen
 }
-if (-not $screen) { throw "winlabkit: Screen Index $($q.screen) Not Found" }
+if (-not $screen) { throw "operation: Screen Index $($q.screen) Not Found" }
 $wa = $screen.WorkingArea
 
 $slots = @()
@@ -42,12 +42,12 @@ if ($layout -eq 'left-right') {
         @{ x = $wa.X; y = $wa.Y + $half; w = $wa.Width; h = $wa.Height - $half }
     )
 } else {
-    throw "winlabkit: Unknown Layout $layout"
+    throw "operation: Unknown Layout $layout"
 }
 
 $targets = @($q.windows)
 if ($targets.Count -ne $slots.Count) {
-    throw "winlabkit: Layout $layout Requires Exactly $($slots.Count) Window Selectors"
+    throw "operation: Layout $layout Requires Exactly $($slots.Count) Window Selectors"
 }
 
 for ($i = 0; $i -lt $targets.Count; $i++) {
@@ -57,7 +57,7 @@ for ($i = 0; $i -lt $targets.Count; $i++) {
             $_.MainWindowTitle -like "*$selector*" -or $_.ProcessName -eq $selector
         )
     })
-    if ($procs.Count -eq 0) { throw "winlabkit: No Visible Window Matching '$selector'" }
+    if ($procs.Count -eq 0) { throw "operation: No Visible Window Matching '$selector'" }
     $proc = $procs[0]
     $hwnd = $proc.MainWindowHandle
     $slot = $slots[$i]

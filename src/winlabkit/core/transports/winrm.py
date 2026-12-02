@@ -106,7 +106,7 @@ class WinRmSession:
         Args:
             script: Program text.
             max_output: Maximum combined captured output in bytes.
-            secret: Value exposed as ``$winlabkitSecret``; never part
+            secret: Value exposed as ``$opSecret``; never part
                 of the program text or process arguments.
         """
         max_output = self.config.max_output if max_output is None else max_output
@@ -116,9 +116,9 @@ class WinRmSession:
         wrapper = (
             "$b=[Convert]::FromBase64String('" + encoded + "');"
             "$t=[Text.Encoding]::UTF8.GetString($b);"
-            "$winlabkitSecret=$null;"
+            "$opSecret=$null;"
             "$s=$t.IndexOf([char]0);"
-            "if($s -ge 0){$winlabkitSecret=$t.Substring($s+1);$t=$t.Substring(0,$s)};"
+            "if($s -ge 0){$opSecret=$t.Substring($s+1);$t=$t.Substring(0,$s)};"
             "& ([scriptblock]::Create($t))"
         )
         result = session.run_ps(wrapper)
@@ -147,7 +147,7 @@ class WinRmSession:
         script = (
             "$p = '" + source.replace("'", "''") + "';"
             "$b = [IO.File]::ReadAllBytes($p);"
-            "if ($b.Length -gt " + str(max_bytes) + ") { throw 'winlabkit: Remote File Limit Exceeded' };"
+            "if ($b.Length -gt " + str(max_bytes) + ") { throw 'operation: Remote File Limit Exceeded' };"
             "[Convert]::ToBase64String($b)"
         )
         result = session.run_ps(script)

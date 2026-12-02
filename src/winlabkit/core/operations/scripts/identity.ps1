@@ -6,9 +6,9 @@
 $whoami = Join-Path $env:SystemRoot 'System32\whoami.exe'
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $groupRows = @(& $whoami /groups /fo csv /nh | ConvertFrom-Csv -Header name, type, sid, attributes)
-if ($LASTEXITCODE -ne 0) { throw 'winlabkit: Account Groups Are Unavailable' }
+if ($LASTEXITCODE -ne 0) { throw 'operation: Account Groups Are Unavailable' }
 $privilegeRows = @(& $whoami /priv /fo csv /nh | ConvertFrom-Csv -Header name, description, state)
-if ($LASTEXITCODE -ne 0) { throw 'winlabkit: Account Privileges Are Unavailable' }
+if ($LASTEXITCODE -ne 0) { throw 'operation: Account Privileges Are Unavailable' }
 $label = $groupRows | Where-Object { $_.sid -like 'S-1-16-*' } | Select-Object -First 1
 $parts = $identity.Name.Split('\', 2)
 [pscustomobject]@{

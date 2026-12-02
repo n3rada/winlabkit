@@ -1,33 +1,33 @@
-# Create one VM inside a new directory that winlabkit owns: <root>\<name>.
+# Create one VM inside a new directory owned by this operation: <root>\<name>.
 # New-VHD: https://learn.microsoft.com/powershell/module/hyper-v/new-vhd
 # New-VM: https://learn.microsoft.com/powershell/module/hyper-v/new-vm
-# The directory holds a .winlabkit-vm marker with the VM Id so removal can prove ownership.
+# The directory holds a .vm-owner marker with the VM Id so removal can prove ownership.
 # Switches are never created; the parent disk is only made read-only when requested.
 if (@(Get-VM -Name $q.name -ErrorAction SilentlyContinue).Count -gt 0) {
-    throw 'winlabkit: Virtual Machine Already Exists'
+    throw 'operation: Virtual Machine Already Exists'
 }
 if (@(Get-VMSwitch -Name $q.switch -ErrorAction SilentlyContinue).Count -ne 1) {
-    throw 'winlabkit: Virtual Switch Not Found'
+    throw 'operation: Virtual Switch Not Found'
 }
 $root = (Get-Item -LiteralPath $q.root -ErrorAction Stop)
-if (-not $root.PSIsContainer) { throw 'winlabkit: VM Root Must Be A Directory' }
+if (-not $root.PSIsContainer) { throw 'operation: VM Root Must Be A Directory' }
 $directory = Join-Path $root.FullName $q.name
-if (Test-Path -LiteralPath $directory) { throw 'winlabkit: Virtual Machine Directory Already Exists' }
+if (Test-Path -LiteralPath $directory) { throw 'operation: Virtual Machine Directory Already Exists' }
 
 $extension = '.vhdx'
 if ($q.mode -ne 'blank') {
     $parent = Get-Item -LiteralPath $q.parent -ErrorAction Stop
     $extension = $parent.Extension.ToLowerInvariant()
-    if ($extension -notin @('.vhd', '.vhdx')) { throw 'winlabkit: Parent Disk Must Be A VHD Or VHDX File' }
+    if ($extension -notin @('.vhd', '.vhdx')) { throw 'operation: Parent Disk Must Be A VHD Or VHDX File' }
     if ($q.mode -eq 'differencing' -and -not $parent.IsReadOnly) {
         # Writing to a parent disk corrupts every differencing child built on it.
-        if (-not $q.protectParent) { throw 'winlabkit: Parent Disk Must Be Read-Only' }
+        if (-not $q.protectParent) { throw 'operation: Parent Disk Must Be Read-Only' }
         $parent.IsReadOnly = $true
     }
 }
 $disks = Join-Path $directory 'Virtual Hard Disks'
 $disk = Join-Path $disks ($q.name + $extension)
-$marker = Join-Path $directory '.winlabkit-vm'
+$marker = Join-Path $directory '.vm-owner'
 
 New-Item -ItemType Directory -Path $disks -ErrorAction Stop | Out-Null
 $vm = $null
@@ -44,7 +44,6 @@ try {
     $vm = New-VM -Name $q.name -Path $directory -Generation $q.generation -MemoryStartupBytes $q.memory `
         -VHDPath $disk -SwitchName $q.switch -ErrorAction Stop
     Set-VMProcessor -VM $vm -Count $q.cpus -ErrorAction Stop
-    Set-VM -VM $vm -Notes 'Created by winlabkit' -ErrorAction Stop
     if ($q.iso) {
         $dvd = Add-VMDvdDrive -VM $vm -Path $q.iso -Passthru -ErrorAction Stop
         if ($q.generation -eq 2) { Set-VMFirmware -VM $vm -FirstBootDevice $dvd -ErrorAction Stop }
@@ -82,7 +81,7 @@ if ($q.start) {
     }
 }
 [pscustomobject]@{
-    vm        = ConvertTo-WinlabkitVM (Get-VM -Id $vm.Id)
+    vm        = ConvertTo-TargetVM (Get-VM -Id $vm.Id)
     directory = $directory
     disk      = $disk
     mode      = $q.mode

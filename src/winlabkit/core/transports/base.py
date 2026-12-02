@@ -48,7 +48,7 @@ class PowerShellSession(Protocol):
         Args:
             script: Program text. It may be recorded by Script Block Logging.
             max_output: Maximum combined captured output in bytes.
-            secret: Value exposed to the program as ``$winlabkitSecret``
+            secret: Value exposed to the program as ``$opSecret``
                 without ever appearing in the program text.
         """
         ...

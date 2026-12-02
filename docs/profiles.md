@@ -8,6 +8,8 @@ winlabkit keeps a single SQLite database in the [XDG](https://specifications.fre
 
 A profile saves the target, transport, and credentials of one connection so you can reuse it with `--profile NAME` instead of repeating flags. Passwords are encrypted with [DPAPI](https://learn.microsoft.com/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) on Windows and AES-GCM elsewhere. `--detect-identity` records the account's integrity level, groups, and privileges.
 
+Passing `HOST` first or `--host HOST` automatically selects a saved profile for that exact endpoint when the match is unique. `--username` and `--domain` narrow the match. If several profiles remain, select one with `--profile NAME`; no connection is attempted. Explicit credential flags replace stored credentials. Local and VM targets do not select remote profiles automatically.
+
 ```shell
 $env:GUEST_PASSWORD = '...'
 uv run winlabkit --vm lab-vm --vm-transport direct --username labuser --password-env GUEST_PASSWORD `

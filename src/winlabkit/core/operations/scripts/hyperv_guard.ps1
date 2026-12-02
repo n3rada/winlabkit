@@ -2,31 +2,31 @@
 # failing, so require the module and the rights explicitly before any query.
 # Hyper-V Administrators is the well-known group S-1-5-32-578.
 if (-not (Get-Command -Name Get-VM -Module Hyper-V -ErrorAction SilentlyContinue)) {
-    throw 'winlabkit: Hyper-V PowerShell Module Is Not Installed'
+    throw 'operation: Hyper-V PowerShell Module Is Not Installed'
 }
-$winlabkitPrincipal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
-$winlabkitHyperVAdministrators = [Security.Principal.SecurityIdentifier]'S-1-5-32-578'
-if (-not ($winlabkitPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -or
-          $winlabkitPrincipal.IsInRole($winlabkitHyperVAdministrators))) {
-    throw 'winlabkit: Hyper-V Requires Administrator Rights Or Hyper-V Administrators Membership'
+$opPrincipal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+$opHyperVAdministrators = [Security.Principal.SecurityIdentifier]'S-1-5-32-578'
+if (-not ($opPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -or
+          $opPrincipal.IsInRole($opHyperVAdministrators))) {
+    throw 'operation: Hyper-V Requires Administrator Rights Or Hyper-V Administrators Membership'
 }
 
-function Get-WinlabkitVM([string]$Name) {
+function Get-TargetVM([string]$Name) {
     # Names are validated without wildcard characters, so -Name matches literally.
     $found = @(Get-VM -Name $Name -ErrorAction SilentlyContinue)
-    if ($found.Count -eq 0) { throw 'winlabkit: Virtual Machine Not Found' }
-    if ($found.Count -gt 1) { throw 'winlabkit: Virtual Machine Name Is Ambiguous' }
+    if ($found.Count -eq 0) { throw 'operation: Virtual Machine Not Found' }
+    if ($found.Count -gt 1) { throw 'operation: Virtual Machine Name Is Ambiguous' }
     $found[0]
 }
 
-function Get-WinlabkitCheckpoint($VM, [string]$Name) {
+function Get-TargetCheckpoint($VM, [string]$Name) {
     $found = @(Get-VMSnapshot -VM $VM -Name $Name -ErrorAction SilentlyContinue)
-    if ($found.Count -eq 0) { throw 'winlabkit: Checkpoint Not Found' }
-    if ($found.Count -gt 1) { throw 'winlabkit: Checkpoint Name Is Ambiguous' }
+    if ($found.Count -eq 0) { throw 'operation: Checkpoint Not Found' }
+    if ($found.Count -gt 1) { throw 'operation: Checkpoint Name Is Ambiguous' }
     $found[0]
 }
 
-function ConvertTo-WinlabkitVM($VM) {
+function ConvertTo-TargetVM($VM) {
     [pscustomobject]@{
         name                = $VM.Name
         id                  = $VM.Id.ToString()

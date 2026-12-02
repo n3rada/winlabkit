@@ -8,26 +8,28 @@ from __future__ import annotations
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
-
-from ..core.operations.hyperv import HyperVOperations
-from ..core.platform import detect, require
+from typing import TYPE_CHECKING, Any, Literal
 
 # Local application/library specific imports
+from ..core.operations.hyperv import HyperVOperations
+from ..core.platform import detect, require
 from ..core.store import ProfileStore, load_profile, store_path
+from ..core.transports.automatic import automatic_session
 from ..core.transports.direct import DirectConfig, PowerShellDirectSession
 from ..core.transports.local import LocalConfig, LocalPowerShellSession
 from ..core.transports.ssh import SshConfig, WindowsSession
 from ..core.transports.winrm import WinRmConfig, WinRmSession
+from ..core.transports.wmi import WmiConfig, WmiSession
 from .arguments import password_selected, resolve_credentials
 
 if TYPE_CHECKING:
     import argparse
     from collections.abc import Iterator
 
+    from ..core.credentials import Credentials
     from ..core.transports.base import PowerShellSession
 
-TargetKind = Literal["ssh", "local", "direct", "winrm"]
+TargetKind = Literal["ssh", "local", "direct", "winrm", "wmi"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,7 +66,7 @@ def selected_target(args: argparse.Namespace) -> str:
     return chosen[0]
 
 
-def _remember_credentials(args: argparse.Namespace, target: Target) -> None:
+def _remember_credentials(args: argparse.Namespace, target: Target, credentials: Credentials | None = None) -> None:
     """Store working credentials in a profile for passwordless reuse.
 
     Only acts when an explicit password source was provided. Updates the
@@ -72,33 +74,36 @@ def _remember_credentials(args: argparse.Namespace, target: Target) -> None:
     """
     if not password_selected(args):
         return
-    credentials = resolve_credentials(args, protocol=False)
+    credentials = credentials or resolve_credentials(args, protocol=False)
     if not credentials.password:
         return
     profile_name = getattr(args, "profile", None)
     if not profile_name:
         base = target.vm or target.address or "default"
         profile_name = f"{base}-{credentials.username}".lower()
-    values: dict[str, str] = {"password": credentials.password}
+    values: dict[str, Any] = {"password": credentials.password}
     if target.address:
         values["host"] = target.address
+        values["transport"] = target.kind
+        values["port"] = getattr(target.session.config, "port", 135 if target.kind == "wmi" else 22)
+        values["kerberos"] = credentials.kerberos
+        if credentials.kdc_host:
+            values["kdc_host"] = credentials.kdc_host
+        if args.server_name:
+            values["server_name"] = args.server_name
     if credentials.username:
         values["username"] = credentials.username
     if credentials.domain:
         values["domain"] = credentials.domain
-    identity = _resolve_identity(args, target.address)
+    identity = _resolve_identity(args, target.address) if target.kind == "ssh" else None
     if identity:
         values["identity"] = identity
-    try:
-        with ProfileStore(store_path(args.store)) as store:
-            try:
-                existing = store.load(profile_name)
-            except ValueError:
-                existing = {}
-            existing.update(values)
-            store.save(profile_name, existing)
-    except Exception:
-        pass
+    with ProfileStore(store_path(args.store)) as store:
+        existing = store.load(profile_name) if profile_name in store.names() else {}
+        if target.address and target.kind != "ssh":
+            existing.pop("identity", None)
+        existing.update(values)
+        store.save(profile_name, existing)
 
 
 def _lab_credentials(username: str) -> tuple[str, str]:
@@ -147,16 +152,18 @@ def _resolve_identity(args: argparse.Namespace, host: str | None = None) -> str 
     return None
 
 
-def ssh_config(args: argparse.Namespace, host: str | None = None) -> SshConfig:
+def ssh_config(
+    args: argparse.Namespace, host: str | None = None, *, credentials: Credentials | None = None
+) -> SshConfig:
     """Build an SSH endpoint from the explicit CLI credential sources.
 
     When no ``--identity`` is given, looks up the lab database for a stored
     identity path, then falls back to a winlabkit-generated key matching the
     target hostname under ``<data>/keys/``.
     """
-    credentials = resolve_credentials(args, protocol=False)
+    credentials = credentials or resolve_credentials(args, protocol=False)
     identity = args.identity
-    if not identity:
+    if not identity and not password_selected(args):
         identity = _resolve_identity(args, host)
     return SshConfig(
         host or args.host,
@@ -166,6 +173,32 @@ def ssh_config(args: argparse.Namespace, host: str | None = None) -> SshConfig:
         identity=Path(identity) if identity else None,
         known_hosts=args.known_hosts,
         accept_new=args.accept_new,
+        timeout=args.timeout,
+        max_output=args.max_output,
+    )
+
+
+def _winrm_config(args: argparse.Namespace, credentials: Credentials) -> WinRmConfig:
+    port = args.port or 5985
+    return WinRmConfig(
+        args.host,
+        credentials.username,
+        credentials.password,
+        domain=credentials.domain,
+        port=port,
+        use_ssl=port == 5986,
+        timeout=args.timeout,
+        max_output=args.max_output,
+    )
+
+
+def _wmi_config(args: argparse.Namespace, credentials: Credentials) -> WmiConfig:
+    if args.port not in (None, 135):
+        raise ValueError("WMI Uses RPC Endpoint Mapper Port 135")
+    return WmiConfig(
+        args.host,
+        credentials,
+        server_name=args.server_name,
         timeout=args.timeout,
         max_output=args.max_output,
     )
@@ -216,7 +249,7 @@ def hyperv_host(args: argparse.Namespace) -> Iterator[PowerShellSession]:
 def open_target(args: argparse.Namespace) -> Iterator[Target]:
     """Open the selected target and close everything it opened on exit.
 
-    ``--host`` uses SSH, ``--local`` runs PowerShell here, and ``--vm`` reaches
+    ``--host`` uses the selected remote transport, ``--local`` runs PowerShell here, and ``--vm`` reaches
     a guest either over SSH at the single address Hyper-V reports (or the
     explicit ``--vm-address``) or through PowerShell Direct on its host.
 
@@ -229,28 +262,43 @@ def open_target(args: argparse.Namespace) -> Iterator[Target]:
     selected = selected_target(args)
     target: Target | None = None
     with ExitStack() as stack:
-        if selected == "host" and getattr(args, "transport", "ssh") == "winrm":
-            credentials = resolve_credentials(args, protocol=False)
-            use_ssl = (args.port or 5985) == 5986
-            config = WinRmConfig(
-                args.host,
-                username=credentials.username,
-                password=credentials.password,
-                domain=credentials.domain,
-                port=args.port or (5986 if use_ssl else 5985),
-                use_ssl=use_ssl,
-                timeout=args.timeout,
-                max_output=args.max_output,
-                server_cert_validation="ignore" if use_ssl else "validate",
-            )
-            target = Target("winrm", stack.enter_context(WinRmSession(config)), address=args.host)
-            yield target
-            _remember_credentials(args, target)
-            return
         if selected == "host":
-            target = Target("ssh", stack.enter_context(WindowsSession(ssh_config(args))), address=args.host)
+            transport = args.transport
+            credentials = resolve_credentials(args, protocol=transport == "wmi")
+            if transport == "auto":
+                if args.port:
+                    raise ValueError("--transport auto Uses Standard Ports; Select A Transport For --port")
+                has_password = password_selected(args)
+                has_protocol = has_password or bool(credentials.nt_hash or credentials.aes_key or credentials.ccache)
+                use_ssh = has_password or bool(args.identity) or not has_protocol
+                kind, session = stack.enter_context(
+                    automatic_session(
+                        host=args.host,
+                        timeout=args.timeout,
+                        ssh=ssh_config(args, credentials=credentials) if use_ssh else None,
+                        winrm=_winrm_config(args, credentials) if has_password and credentials.password else None,
+                        wmi=_wmi_config(args, credentials) if has_protocol else None,
+                    )
+                )
+                target = Target(kind, session, address=args.host)
+            elif transport == "wmi":
+                if args.identity:
+                    raise ValueError("SSH Identities Do Not Apply To WMI")
+                target = Target(
+                    "wmi", stack.enter_context(WmiSession(_wmi_config(args, credentials))), address=args.host
+                )
+            elif transport == "winrm":
+                target = Target(
+                    "winrm", stack.enter_context(WinRmSession(_winrm_config(args, credentials))), address=args.host
+                )
+            else:
+                target = Target(
+                    "ssh",
+                    stack.enter_context(WindowsSession(ssh_config(args, credentials=credentials))),
+                    address=args.host,
+                )
             yield target
-            _remember_credentials(args, target)
+            _remember_credentials(args, target, credentials)
             return
         if selected == "local":
             require("local")

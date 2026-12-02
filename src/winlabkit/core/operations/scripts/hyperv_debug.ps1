@@ -2,13 +2,13 @@
 # Set-VMComPort: https://learn.microsoft.com/powershell/module/hyper-v/set-vmcomport
 # Secure Boot blocks boot debugging, so on generation 2 VMs it is turned off only when
 # explicitly requested, and only while the VM is off.
-$vm = Get-WinlabkitVM $q.name
+$vm = Get-TargetVM $q.name
 $secureBoot = $null
 if ($vm.Generation -eq 2) {
     $secureBoot = (Get-VMFirmware -VM $vm).SecureBoot.ToString()
     if ($secureBoot -eq 'On') {
-        if (-not $q.disableSecureBoot) { throw 'winlabkit: Secure Boot Must Be Disabled For Kernel Debugging' }
-        if ($vm.State -ne 'Off') { throw 'winlabkit: Virtual Machine Must Be Off To Change Secure Boot' }
+        if (-not $q.disableSecureBoot) { throw 'operation: Secure Boot Must Be Disabled For Kernel Debugging' }
+        if ($vm.State -ne 'Off') { throw 'operation: Virtual Machine Must Be Off To Change Secure Boot' }
         Set-VMFirmware -VM $vm -EnableSecureBoot Off -ErrorAction Stop
         $secureBoot = 'Off'
     }

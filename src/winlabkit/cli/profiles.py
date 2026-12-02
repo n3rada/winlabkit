@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 
 # Indirect secret sources describe how to read a secret at run time; they are never stored
 # alongside an encrypted copy of the same secret.
-_SOURCE_FIELDS = ("password_env", "nt_hash_env", "credentials_file", "ask_password")
+_SOURCE_FIELDS = ("password_env", "nt_hash_env", "aes_key_env", "credentials_file", "ask_password")
 
 
 def run_profile(args: argparse.Namespace, out: Output) -> int:

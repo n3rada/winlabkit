@@ -25,8 +25,10 @@ from .core.operations.windows import EventQuery, WindowsOperations
 from .core.store import ProfileStore, store_path
 from .core.transports.base import CommandResult, PowerShellSession
 from .core.transports.direct import DirectConfig, PowerShellDirectSession
+from .core.transports.discovery import ServiceStatus, probe_services
 from .core.transports.local import LocalConfig, LocalPowerShellSession
 from .core.transports.ssh import SshConfig, WindowsSession
+from .core.transports.wmi import WmiConfig, WmiSession
 
 __all__ = [
     "CommandResult",
@@ -47,11 +49,15 @@ __all__ = [
     "ProfileStore",
     "ScheduledTaskOperations",
     "ScreenCapture",
+    "ServiceStatus",
     "ShareOperations",
     "ShareSpec",
     "SshConfig",
     "VmSpec",
     "WindowsOperations",
     "WindowsSession",
+    "WmiConfig",
+    "WmiSession",
+    "probe_services",
     "store_path",
 ]

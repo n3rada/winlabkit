@@ -112,7 +112,7 @@ class LocalPowerShellSession:
         Args:
             script: Program text, delivered on standard input rather than argv.
             max_output: Maximum combined captured output in bytes.
-            secret: Value exposed as ``$winlabkitSecret`` and never part of the
+            secret: Value exposed as ``$opSecret`` and never part of the
                 program text.
 
         Raises:

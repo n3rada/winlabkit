@@ -36,8 +36,8 @@ class KernelDebugNet:
         host_ip: IPv4 or IPv6 address of the computer running WinDbg.
         port: Debugger port on that host.
         key: Optional explicit key; BCDEdit generates one when empty.
-        bus_params: Optional ``bus.device.function`` of the debugging NIC,
-            recommended on physical machines with PCI network adapters.
+        bus_params: Optional decimal ``bus.device.function`` of the debugging
+            NIC. Otherwise use the target's route to the debugger host.
     """
 
     host_ip: str
@@ -58,7 +58,13 @@ class KernelDebugNet:
             raise ValueError("KDNET Key Must Be Four Base-36 Values Separated By Periods")
         if self.bus_params and not re.fullmatch(r"\d{1,3}\.\d{1,3}\.\d{1,3}", self.bus_params):
             raise ValueError("Bus Parameters Must Be bus.device.function")
-        return {"mode": "net", "hostIp": str(address), "port": self.port, "key": self.key, "busParams": self.bus_params}
+        return {
+            "mode": "net",
+            "hostIp": str(address),
+            "port": self.port,
+            "key": self.key,
+            "busParams": self.bus_params,
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,7 +104,27 @@ class KernelDebugOperations:
         self.session = session
 
     def _run(self, options: dict[str, Any]) -> dict[str, Any]:
-        return self.session.powershell_json(ps_options(options) + packaged_script("kernel_debug"))
+        if options["mode"] == "net":
+            options = {**options, "restoreScript": packaged_script("kernel_debug_restore")}
+        return self.session.powershell_json(
+            ps_options(options)
+            + packaged_script("network_helpers")
+            + packaged_script("kernel_debug_network")
+            + packaged_script("kernel_debug_cleanup")
+            + packaged_script("kernel_debug")
+        )
+
+    def network(self, host_ip: str, *, bus_params: str = "") -> dict[str, Any]:
+        """Read the selected NIC's addresses, routes, DNS, and PCI identity.
+
+        Args:
+            host_ip: WinDbg address used for the target's route lookup.
+            bus_params: Optional explicit PCI NIC location.
+
+        Returns:
+            A network snapshot without changing BCD or network settings.
+        """
+        return self._run({**KernelDebugNet(host_ip, bus_params=bus_params).options(), "mode": "network"})
 
     def status(self) -> dict[str, Any]:
         """Return the debug flag, debugger settings without the key, and blockers."""
@@ -108,13 +134,35 @@ class KernelDebugOperations:
         """Configure the debugger transport and turn kernel debugging on.
 
         Returns:
-            The new status. For KDNET, ``key`` holds the key WinDbg needs.
+            The new status. For KDNET, ``key`` holds the key WinDbg needs,
+            ``network`` holds the original NIC configuration, and a startup
+            task restores static settings if Windows replaces that NIC.
+
+        Raises:
+            ValueError: The settings are invalid.
         """
         return self._run(settings.options())
 
     def disable(self) -> dict[str, Any]:
         """Turn kernel debugging off, leaving the transport settings in place."""
         return self._run({"mode": "off"})
+
+    def listen(self) -> dict[str, Any]:
+        """Let a debugger initiate KDNET using the existing key and port.
+
+        Requires an existing KDNET configuration. Removes the fixed debugger
+        address without changing the NIC, recovery task, or key. The debugger
+        must specify ``target=<KDNET address>``. Changes require a restart.
+        """
+        return self._run({"mode": "listen"})
+
+    def cleanup(self) -> dict[str, Any]:
+        """Remove unused KDNET adapters while kernel debugging is off.
+
+        Refuses active or unidentified interfaces. Retains the BCD transport configuration,
+        key, and recovery task; never restarts the target.
+        """
+        return self._run({"mode": "cleanup"})
 
 
 def windbg_executable() -> Path:
@@ -131,7 +179,9 @@ def windbg_executable() -> Path:
     return executable
 
 
-def launch_windbg(*, port: int | None = None, key: str | None = None, pipe: str | None = None) -> list[str]:
+def launch_windbg(
+    *, port: int | None = None, key: str | None = None, pipe: str | None = None, target_ip: str | None = None
+) -> list[str]:
     r"""Start WinDbg waiting for a KDNET target or attached to a Hyper-V COM pipe.
 
     Arguments follow ``windbg -k net:port=<n>,key=<key>`` and
@@ -148,6 +198,8 @@ def launch_windbg(*, port: int | None = None, key: str | None = None, pipe: str 
     if os.name != "nt":
         raise ValueError("WinDbg Requires Windows")
     if pipe is not None:
+        if target_ip is not None:
+            raise ValueError("A Serial Connection Cannot Select A KDNET Address")
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", pipe):
             raise ValueError("Invalid Pipe Name")
         connection = f"com:pipe,port=\\\\.\\pipe\\{pipe},resets=0,reconnect"
@@ -158,6 +210,10 @@ def launch_windbg(*, port: int | None = None, key: str | None = None, pipe: str 
             raise ValueError("No KDNET Key Is Stored For This Host")
         connection = f"net:port={port},key={key}"
         shown = f"net:port={port},key=<stored>"
+        if target_ip is not None:
+            address = str(ipaddress.ip_address(target_ip))
+            connection += f",target={address}"
+            shown += f",target={address}"
     executable = windbg_executable()
     subprocess.Popen([str(executable), "-k", connection], close_fds=True)
     return [str(executable), "-k", shown]

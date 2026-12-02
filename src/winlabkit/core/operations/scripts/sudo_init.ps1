@@ -4,7 +4,7 @@
 # https://devblogs.microsoft.com/commandline/introducing-sudo-for-windows/
 $sudoExe = Join-Path $env:SystemRoot 'System32\sudo.exe'
 if (-not (Test-Path $sudoExe)) {
-    Write-Error 'winlabkit: sudo.exe Is Not Installed; Requires Windows 11 Build 26045+'
+    Write-Error 'operation: sudo.exe Is Not Installed; Requires Windows 11 Build 26045+'
     exit 1
 }
 
@@ -12,7 +12,7 @@ if (-not (Test-Path $sudoExe)) {
 $modeMap = @{ 'forceNewWindow' = 1; 'disableInput' = 2; 'inline' = 3 }
 $modeName = if ($q.mode) { [string]$q.mode } else { 'inline' }
 if (-not $modeMap.ContainsKey($modeName)) {
-    Write-Error "winlabkit: Invalid sudo Mode; Use forceNewWindow, disableInput, Or inline"
+    Write-Error "operation: Invalid sudo Mode; Use forceNewWindow, disableInput, Or inline"
     exit 1
 }
 $modeValue = $modeMap[$modeName]

@@ -177,8 +177,15 @@ def _resolve_host_ip(args: argparse.Namespace) -> str:
 def run_kernel_debug(args: argparse.Namespace, target: Target, out: Output) -> int:
     """Read or change kernel debugging on the target and record it in the lab database."""
     operations = KernelDebugOperations(target.session)
+    if args.debug_action == "network":
+        out.result(operations.network(_resolve_host_ip(args), bus_params=args.bus_params), args.output)
+        return 0
     if args.debug_action == "status":
         value = operations.status()
+    elif args.debug_action == "listen":
+        value = operations.listen()
+    elif args.debug_action == "cleanup":
+        value = operations.cleanup()
     elif args.debug_action == "off":
         value = operations.disable()
     elif args.debug_action == "enable" and args.serial:
