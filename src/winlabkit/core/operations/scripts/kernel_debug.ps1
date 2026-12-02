@@ -55,16 +55,21 @@ if ($q.mode -eq 'network') {
 }
 $key = $null
 $network = $null
-$restoreTask = $null
+$repairPath = $null
 $cleanup = $null
 switch ($q.mode) {
     'status' { }
-    'cleanup' { $cleanup = Remove-TargetStaleDebugAdapters }
+    'repair' { $repairPath = Write-TargetNetworkRepair }
+    'cleanup' {
+        $repairPath = Write-TargetNetworkRepair -PreserveExisting
+        $cleanup = Remove-TargetStaleDebugAdapters
+    }
     'listen' {
         $settings = Get-TargetDebugSettings
         if ($settings['debugtype'] -ne 'NET' -or -not $settings.Contains('key')) {
             throw 'operation: Configure KDNET Before Selecting Listen Mode'
         }
+        $repairPath = Write-TargetNetworkRepair -PreserveExisting
         foreach ($field in @('hostip', 'hostipv6')) {
             if ($settings.Contains($field)) {
                 Invoke-TargetBcdedit @('/deletevalue', '{dbgsettings}', $field) | Out-Null
@@ -78,37 +83,38 @@ switch ($q.mode) {
         }
     }
     'off' {
+        $repairPath = Write-TargetNetworkRepair -PreserveExisting
         Invoke-TargetBcdedit @('/debug', 'off') | Out-Null
-        Remove-TargetNetworkRestore
     }
     default {
         if (Test-TargetSecureBoot) { throw 'operation: Secure Boot Must Be Disabled To Enable Kernel Debugging' }
         if (Test-TargetBitLocker) { throw 'operation: BitLocker Protection Must Be Suspended To Enable Kernel Debugging' }
         if ($q.mode -eq 'net') {
             $network = Get-TargetDebugNetwork
-            $restoreTask = Register-TargetNetworkRestore $network
+            Assert-TargetDebugNetworkSupported $network
+            if (-not $q.allowSharedNic -and @($network.routes | Where-Object {
+                $_.destination -in @('0.0.0.0/0', '::/0')
+            }).Count) {
+                throw 'operation: Selected NIC Carries A Default Route; Select A Dedicated Debug NIC Or Use --allow-shared-nic'
+            }
+            $repairPath = Write-TargetNetworkRepair
             $hostField = if ($q.hostIp.Contains(':')) { 'hostipv6:' } else { 'hostip:' }
             $arguments = @('/dbgsettings', 'net', ($hostField + $q.hostIp), ('port:' + $q.port))
             if ($q.key) { $arguments += ('key:' + $q.key) }
-            try {
-                Invoke-TargetBcdedit $arguments | Out-Null
-                if ($network.busParams) {
-                    Invoke-TargetBcdedit @('/set', '{dbgsettings}', 'busparams', $network.busParams) | Out-Null
-                } elseif ((Get-TargetDebugSettings).Contains('busparams')) {
-                    # A synthetic adapter must not inherit a stale PCI NIC selection.
-                    Invoke-TargetBcdedit @('/deletevalue', '{dbgsettings}', 'busparams') | Out-Null
-                }
-                Invoke-TargetBcdedit @('/debug', 'on') | Out-Null
-            } catch {
-                if ($restoreTask) { Remove-TargetNetworkRestore }
-                throw
+            Invoke-TargetBcdedit $arguments | Out-Null
+            if ($network.busParams) {
+                Invoke-TargetBcdedit @('/set', '{dbgsettings}', 'busparams', $network.busParams) | Out-Null
+            } elseif ((Get-TargetDebugSettings).Contains('busparams')) {
+                # A synthetic adapter must not inherit a stale PCI NIC selection.
+                Invoke-TargetBcdedit @('/deletevalue', '{dbgsettings}', 'busparams') | Out-Null
             }
+            Invoke-TargetBcdedit @('/debug', 'on') | Out-Null
             $key = (Get-TargetDebugSettings)['key']
         } else {
+            $repairPath = Write-TargetNetworkRepair
             Invoke-TargetBcdedit @('/dbgsettings', 'serial', ('debugport:' + $q.debugPort), ('baudrate:' + $q.baudRate)) |
                 Out-Null
             Invoke-TargetBcdedit @('/debug', 'on') | Out-Null
-            Remove-TargetNetworkRestore
         }
     }
 }
@@ -124,7 +130,7 @@ if ($cleanup) { $removedInterfaces = @($cleanup.removed) }
     secureBoot     = $status.secureBoot
     bitLocker      = $status.bitLocker
     network        = $network
-    networkRestoreTask = $restoreTask
+    repairScript = $repairPath
     removedInterfaces = $removedInterfaces
-    rebootRequired = if ($cleanup) { $cleanup.rebootRequired } else { $q.mode -ne 'status' }
+    rebootRequired = if ($cleanup) { $cleanup.rebootRequired } else { $q.mode -notin @('status', 'repair') }
 } | ConvertTo-Json -Depth 8 -Compress

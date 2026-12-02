@@ -22,7 +22,7 @@ def run_connect(args: argparse.Namespace, out: Output) -> int:
     if selected_target(args) != "host":
         raise ValueError("connect Requires --host")
     services = SERVICE_PORTS
-    if args.port:
+    if args.port and getattr(args, "port_explicit", False):
         if args.transport in ("wmi", "auto"):
             raise ValueError("Select SSH Or WinRM For A Custom Connection-Check Port")
         services = ((args.transport, args.port),)

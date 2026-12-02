@@ -1,8 +1,6 @@
-# Runs once at startup as SYSTEM. The snapshot is data in the protected task,
-# not an executable file in a user-writable directory.
-$ErrorActionPreference = 'Stop'
-$taskName = 'KDNET-Network-Recovery'
-try {
+# Restore saved static settings only to the original or uniquely matching NIC.
+function Restore-TargetNetwork($Snapshot) {
+    $q = $Snapshot
     $deadline = (Get-Date).AddSeconds(120)
     $target = $null
     do {
@@ -12,12 +10,11 @@ try {
         if ($source.Count -eq 1 -and $source[0].Status.ToString() -eq 'Up') {
             $target = $source[0]
         } else {
-            $debug = @($adapters | Where-Object {
-                $_.PnPDeviceID -like 'ROOT\KDNIC\*' -and $_.Status.ToString() -eq 'Up'
+            $matching = @($adapters | Where-Object {
+                $_.Status.ToString() -eq 'Up' -and $_.MacAddress -eq $q.macAddress -and
+                ($_.PnPDeviceID -like 'ROOT\KDNIC\*' -or $_.PnPDeviceID -like 'PCI\*' -or $_.PnPDeviceID -like 'VMBUS\*')
             })
-            $sameMac = @($debug | Where-Object { $_.MacAddress -eq $q.macAddress })
-            if ($sameMac.Count -eq 1) { $target = $sameMac[0] }
-            elseif ($debug.Count -eq 1) { $target = $debug[0] }
+            if ($matching.Count -eq 1) { $target = $matching[0] }
         }
         if (-not $target) { Start-Sleep -Seconds 2 }
     } while (-not $target -and (Get-Date) -lt $deadline)
@@ -70,8 +67,4 @@ try {
     }
     Set-DnsClient -InterfaceIndex $index -ConnectionSpecificSuffix $q.dnsSuffix `
         -RegisterThisConnectionsAddress $q.registerDns -UseSuffixWhenRegistering $q.useSuffixWhenRegistering
-    Disable-ScheduledTask -TaskName $taskName | Out-Null
-} catch {
-    # Task Scheduler records this nonzero result; keep the task for a later retry.
-    exit 1
 }

@@ -38,12 +38,14 @@ class KernelDebugNet:
         key: Optional explicit key; BCDEdit generates one when empty.
         bus_params: Optional decimal ``bus.device.function`` of the debugging
             NIC. Otherwise use the target's route to the debugger host.
+        allow_shared_nic: Explicitly permit a NIC that carries a default route.
     """
 
     host_ip: str
     port: int = 50000
     key: str = ""
     bus_params: str = ""
+    allow_shared_nic: bool = False
 
     def options(self) -> dict[str, Any]:
         """Validate and serialize the BCDEdit values.
@@ -58,12 +60,15 @@ class KernelDebugNet:
             raise ValueError("KDNET Key Must Be Four Base-36 Values Separated By Periods")
         if self.bus_params and not re.fullmatch(r"\d{1,3}\.\d{1,3}\.\d{1,3}", self.bus_params):
             raise ValueError("Bus Parameters Must Be bus.device.function")
+        if type(self.allow_shared_nic) is not bool:
+            raise ValueError("Invalid Shared NIC Option")
         return {
             "mode": "net",
             "hostIp": str(address),
             "port": self.port,
             "key": self.key,
             "busParams": self.bus_params,
+            "allowSharedNic": self.allow_shared_nic,
         }
 
 
@@ -104,12 +109,13 @@ class KernelDebugOperations:
         self.session = session
 
     def _run(self, options: dict[str, Any]) -> dict[str, Any]:
-        if options["mode"] == "net":
-            options = {**options, "restoreScript": packaged_script("kernel_debug_restore")}
+        if options["mode"] not in ("status", "network"):
+            options = {**options, "repairScript": packaged_script("network_restore")}
         return self.session.powershell_json(
             ps_options(options)
             + packaged_script("network_helpers")
             + packaged_script("kernel_debug_network")
+            + packaged_script("kernel_debug_repair")
             + packaged_script("kernel_debug_cleanup")
             + packaged_script("kernel_debug")
         )
@@ -135,8 +141,8 @@ class KernelDebugOperations:
 
         Returns:
             The new status. For KDNET, ``key`` holds the key WinDbg needs,
-            ``network`` holds the original NIC configuration, and a startup
-            task restores static settings if Windows replaces that NIC.
+            ``network`` holds the original NIC configuration, and
+            ``repairScript`` names the manual recovery script on the desktop.
 
         Raises:
             ValueError: The settings are invalid.
@@ -151,7 +157,7 @@ class KernelDebugOperations:
         """Let a debugger initiate KDNET using the existing key and port.
 
         Requires an existing KDNET configuration. Removes the fixed debugger
-        address without changing the NIC, recovery task, or key. The debugger
+        address without changing the NIC or key. The debugger
         must specify ``target=<KDNET address>``. Changes require a restart.
         """
         return self._run({"mode": "listen"})
@@ -159,10 +165,19 @@ class KernelDebugOperations:
     def cleanup(self) -> dict[str, Any]:
         """Remove unused KDNET adapters while kernel debugging is off.
 
-        Refuses active or unidentified interfaces. Retains the BCD transport configuration,
-        key, and recovery task; never restarts the target.
+        Refuses active or unidentified interfaces. Retains the BCD transport
+        configuration and key; never restarts the target.
         """
         return self._run({"mode": "cleanup"})
+
+    def repair_script(self) -> dict[str, Any]:
+        """Save current static network settings in a desktop recovery script.
+
+        The script disables kernel debugging for the next boot unless run with
+        ``-KeepDebugging``, then restores saved settings to matching adapters.
+        Creating it does not alter BCD or network settings.
+        """
+        return self._run({"mode": "repair"})
 
 
 def windbg_executable() -> Path:

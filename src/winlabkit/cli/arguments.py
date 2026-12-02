@@ -88,6 +88,7 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
         raise ValueError("Profile Host Cannot Be Overridden; Select The Matching Profile")
     flags = {value.split("=", 1)[0] for value in raw}
     flags = {_SOURCE_ALIASES.get(flag, flag) for flag in flags}
+    arguments.port_explicit = "--port" in flags
     if arguments.action == "mssql" and "--port" not in flags:
         arguments.port = None
     if "--transport" in flags and arguments.transport != stored.get("transport", "ssh") and "--port" not in flags:

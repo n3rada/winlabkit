@@ -93,6 +93,7 @@ function Test-Bcdedit { param([Parameter(ValueFromRemainingArguments)][string[]]
     }else{throw 'Unexpected BCD Change'} }
 function Confirm-SecureBootUEFI { $false }
 function Get-BitLockerVolume { [pscustomobject]@{ProtectionStatus='Off'} }
+function Write-TargetNetworkRepair { 'C:\Users\test\Desktop\Repair-KernelDebugNetwork.ps1' }
 """
     result = _run(
         pwsh,

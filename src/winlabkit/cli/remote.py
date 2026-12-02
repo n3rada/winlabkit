@@ -19,6 +19,7 @@ from ..core.operations.transfer import FolderTransfer
 from ..core.operations.windows import CHANNELS, EventHistoryQuery, EventQuery, WindowsOperations
 from ..core.store import ProfileStore, store_path
 from ..core.transports.ssh import WindowsSession
+from ..core.utils.powershell import check_status
 from .hosts import record_debug, record_verifier
 from .targets import open_target
 
@@ -182,6 +183,8 @@ def run_kernel_debug(args: argparse.Namespace, target: Target, out: Output) -> i
         return 0
     if args.debug_action == "status":
         value = operations.status()
+    elif args.debug_action == "repair":
+        value = operations.repair_script()
     elif args.debug_action == "listen":
         value = operations.listen()
     elif args.debug_action == "cleanup":
@@ -192,7 +195,9 @@ def run_kernel_debug(args: argparse.Namespace, target: Target, out: Output) -> i
         value = operations.enable(KernelDebugSerial(args.com_port, args.baud_rate))
     elif args.debug_action == "enable":
         host_ip = _resolve_host_ip(args)
-        value = operations.enable(KernelDebugNet(host_ip, args.debug_port, args.key, args.bus_params))
+        value = operations.enable(
+            KernelDebugNet(host_ip, args.debug_port, args.key, args.bus_params, args.allow_shared_nic)
+        )
     else:
         value = operations.status()
     record_debug(args, target, value)
@@ -346,7 +351,8 @@ def run_winrm_init(args: argparse.Namespace, target: Target, out: Output) -> int
 def run_reboot(args: argparse.Namespace, target: Target, out: Output) -> int:
     """Restart the target machine."""
     force = "-Force " if args.force else ""
-    target.session.powershell(f"Restart-Computer {force}-ErrorAction Stop")
+    result = target.session.powershell(f"Restart-Computer {force}-ErrorAction Stop")
+    check_status(result.exit_code, result.stderr)
     out.result({"rebooted": True})
     return 0
 

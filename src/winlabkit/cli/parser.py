@@ -204,6 +204,7 @@ def _debug_commands(commands: argparse._SubParsersAction) -> None:
     debug = commands.add_parser("kernel-debug", help="Read Or Configure Boot Kernel Debugging On The Target")
     debug_commands = debug.add_subparsers(dest="debug_action", required=True)
     _output(debug_commands.add_parser("status", help="Show Debug State Without The KDNET Key"))
+    _output(debug_commands.add_parser("repair", help="Save A Manual Network Repair Script On The Target Desktop"))
     _output(debug_commands.add_parser("listen", help="Remove The Fixed WinDbg Host; Retain The KDNET Key And Port"))
     _output(debug_commands.add_parser("cleanup", help="Remove Stale KDNET Adapters While Kernel Debugging Is Off"))
     network = debug_commands.add_parser("network", help="Inspect The Debug NIC's Current Network Configuration")
@@ -216,6 +217,9 @@ def _debug_commands(commands: argparse._SubParsersAction) -> None:
     enable.add_argument("--key", default="", help="Explicit Key; BCDEdit Generates One When Omitted")
     enable.add_argument(
         "--bus-params", default="", help="Debug NIC bus.device.function; Defaults To The Route To WinDbg"
+    )
+    enable.add_argument(
+        "--allow-shared-nic", action="store_true", help="Explicitly Permit A NIC Carrying A Default Route"
     )
     enable.add_argument("--serial", action="store_true", help="Use Serial Instead Of KDNET")
     enable.add_argument("--com-port", type=int, default=1, help="COM Port Number For --serial")

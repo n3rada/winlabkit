@@ -16,10 +16,11 @@ from requests.exceptions import SSLError
 
 # Local application/library specific imports
 from winlabkit.cli.arguments import parse_arguments, resolve_credentials
+from winlabkit.cli.connections import run_connect
 from winlabkit.core.config import validate_profile
 from winlabkit.core.credentials import Credentials
 from winlabkit.core.transports.automatic import automatic_session
-from winlabkit.core.transports.discovery import ServiceStatus, probe_services
+from winlabkit.core.transports.discovery import SERVICE_PORTS, ServiceStatus, probe_services
 from winlabkit.core.transports.ssh import SshConfig, UnknownHostKeyError
 from winlabkit.core.transports.winrm import WinRmConfig
 from winlabkit.core.transports.wmi import WmiConfig, WmiSession
@@ -32,6 +33,17 @@ def test_discovery_connects_only_to_requested_endpoints() -> None:
         result = probe_services("192.0.2.1", services=(("ssh", 22), ("mssql", 1433)))
     assert all(item.reachable for item in result)
     assert {call.args[0] for call in connect.call_args_list} == {("192.0.2.1", 22), ("192.0.2.1", 1433)}
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_connection_check_distinguishes_saved_and_explicit_ports(explicit: bool) -> None:
+    argv = ["192.0.2.1"] + (["--port", "2222"] if explicit else []) + ["connect"]
+    args = parse_arguments(argv)
+    if not explicit:
+        args.port = 2222
+    with patch("winlabkit.cli.connections.probe_services", return_value=[ServiceStatus("ssh", 22, True)]) as probe:
+        assert run_connect(args, Mock()) == 0
+    assert probe.call_args.kwargs["services"] == ((("ssh", 2222),) if explicit else SERVICE_PORTS)
 
 
 def _available(*args: object, **kwargs: object) -> list[ServiceStatus]:

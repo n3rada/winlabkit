@@ -30,12 +30,12 @@ def test_invalid_settings_never_contact_target() -> None:
 
 
 @pytest.mark.parametrize("settings", [KernelDebugNet("192.0.2.1"), KernelDebugSerial()])
-def test_only_kdnet_carries_recovery_program(settings: KernelDebugNet | KernelDebugSerial) -> None:
+def test_debug_enable_carries_manual_repair_program(settings: KernelDebugNet | KernelDebugSerial) -> None:
     session = Mock(spec=PowerShellSession)
     KernelDebugOperations(session).enable(settings)
     script = session.powershell_json.call_args.args[0]
     options = json.loads(base64.b64decode(script.split("'", 2)[1]))
-    assert ("restoreScript" in options) == isinstance(settings, KernelDebugNet)
+    assert options["repairScript"] == packaged_script("network_restore")
 
 
 def test_network_inspection_does_not_enable_debugging() -> None:
@@ -44,7 +44,35 @@ def test_network_inspection_does_not_enable_debugging() -> None:
     script = session.powershell_json.call_args.args[0]
     options = json.loads(base64.b64decode(script.split("'", 2)[1]))
     assert options["mode"] == "network"
-    assert "restoreScript" not in options
+    assert "repairScript" not in options
+
+
+def test_explicit_bus_prefers_active_replacement_adapter(pwsh: str) -> None:
+    stubs = r"""
+$ErrorActionPreference='Stop'
+function Get-NetAdapter {
+    [pscustomobject]@{ifIndex=3;Status='Not Present';PnPDeviceID='PCI\NIC'}
+    [pscustomobject]@{ifIndex=9;Status='Up';PnPDeviceID='ROOT\KDNIC\0000'}
+}
+function Get-TargetAdapterBusParams { param($Adapter,[switch]$Required) '27.0.0' }
+function Get-TargetDebugSettings { @{busparams='27.0.0'} }
+function Get-TargetAdapterNetwork { param($Adapter) [pscustomobject]@{interfaceIndex=$Adapter.ifIndex;busParams=''} }
+"""
+    script = (
+        ps_options({"busParams": "27.0.0"})
+        + stubs
+        + packaged_script("kernel_debug_network")
+        + "Get-TargetDebugNetwork|ConvertTo-Json -Compress"
+    )
+    encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
+    result = subprocess.run(
+        [pwsh, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=True,
+    )
+    assert json.loads(result.stdout) == {"interfaceIndex": 9, "busParams": "27.0.0"}
 
 
 def test_snapshot_survives_later_status_update(tmp_path: Path) -> None:
@@ -89,7 +117,6 @@ function New-NetRoute { param($InterfaceIndex,$DestinationPrefix,$NextHop,$Route
 function Set-DnsClientServerAddress { param([Parameter(ValueFromPipeline)]$InputObject,$ServerAddresses)
     process { $script:changes.Add(@{kind='dns';servers=@($ServerAddresses)}) } }
 function Set-DnsClient { param($InterfaceIndex,$ConnectionSpecificSuffix,$RegisterThisConnectionsAddress,$UseSuffixWhenRegistering) }
-function Disable-ScheduledTask { param($TaskName) $script:changes.Add(@{kind='disabled';task=$TaskName}) }
 function Start-Sleep { param($Seconds) }
 $script:clock=0
 function Get-Date { $script:clock+=121; ([datetime]'2020-01-01').AddSeconds($script:clock) }
@@ -104,8 +131,8 @@ def _run_restore(
         + "$test=$q;"
         + ps_options(_snapshot())
         + _RESTORE_STUBS
-        + packaged_script("kernel_debug_restore")
-        + ";ConvertTo-Json -InputObject @($script:changes.ToArray()) -Compress"
+        + packaged_script("network_restore")
+        + ";try{Restore-TargetNetwork $q}catch{exit 1};ConvertTo-Json -InputObject @($script:changes.ToArray()) -Compress"
     )
     encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
     return subprocess.run(
@@ -132,7 +159,6 @@ def test_replacement_adapter_receives_static_configuration(pwsh: str) -> None:
     assert {"kind": "address", "index": 9, "address": "192.0.2.5", "prefix": 24} in changes
     assert {"kind": "route", "index": 9, "gateway": "192.0.2.1", "metric": 7} in changes
     assert {"kind": "dns", "servers": ["192.0.2.53"]} in changes
-    assert changes[-1]["kind"] == "disabled"
 
 
 def test_active_address_on_another_adapter_is_refused(pwsh: str) -> None:
@@ -149,7 +175,55 @@ def test_ambiguous_replacement_is_refused(pwsh: str) -> None:
     assert result.returncode == 1
 
 
-def test_enable_captures_static_nic_and_stages_before_bcd(pwsh: str) -> None:
+def test_unrelated_debug_adapter_is_not_used_for_repair(pwsh: str) -> None:
+    other = _adapter("unrelated", 9, r"ROOT\KDNIC\0000")
+    other["MacAddress"] = "00-11-22-33-44-66"
+    assert _run_restore(pwsh, [other], []).returncode == 1
+
+
+def test_desktop_repair_contains_management_snapshot_and_preserves_existing(pwsh: str, tmp_path: Path) -> None:
+    desktop = tmp_path / "Desktop"
+    options = {"desktop": str(desktop), "repairScript": packaged_script("network_restore"), "saved": _snapshot()}
+    stubs = r"""
+$ErrorActionPreference='Stop'
+function Get-TargetNetworkState { [pscustomobject]@{} }
+function Get-NetAdapter { [pscustomobject]@{ifIndex=3;Status='Up'} }
+function Get-TargetAdapterNetwork { param($Adapter,$State) $q.saved }
+"""
+    script = (
+        ps_options(options)
+        + stubs
+        + packaged_script("kernel_debug_repair")
+        + "$path=Write-TargetNetworkRepair -Desktop $q.desktop;"
+        + "$original=[IO.File]::ReadAllText($path);$q.saved.addresses[0].address='192.0.2.99';"
+        + "$again=Write-TargetNetworkRepair -Desktop $q.desktop -PreserveExisting;"
+        + "$tokens=$null;$errors=$null;[Management.Automation.Language.Parser]::ParseFile($path,[ref]$tokens,[ref]$errors)|Out-Null;"
+        + "@{path=$path;unchanged=($original -eq [IO.File]::ReadAllText($again));parseErrors=@($errors).Count}|ConvertTo-Json -Compress"
+    )
+    encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
+    result = subprocess.run(
+        [pwsh, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=True,
+    )
+    value = json.loads(result.stdout)
+    assert value["unchanged"] and value["parseErrors"] == 0
+    repair = (desktop / "Repair-KernelDebugNetwork.ps1").read_text(encoding="utf-8-sig")
+    data = repair.split("$snapshots=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('", 1)[1].split("'", 1)[
+        0
+    ]
+    assert json.loads(base64.b64decode(data)) == [_snapshot()]
+    assert "#Requires -RunAsAdministrator" in repair
+    assert "param([switch]$KeepDebugging)" in repair
+    assert "/debug off" in repair
+    assert "ScheduledTask" not in repair
+    assert "winlabkit" not in repair.lower()
+
+
+@pytest.mark.parametrize("allow_shared_nic", [False, True])
+def test_enable_captures_static_nic_and_stages_before_bcd(pwsh: str, allow_shared_nic: bool) -> None:
     stubs = r"""
 $env:SystemRoot='/system'
 $script:events=[Collections.Generic.List[string]]::new()
@@ -176,23 +250,19 @@ function Get-NetRoute { [pscustomobject]@{InterfaceIndex=3;AddressFamily='IPv4';
 function Get-DnsClientServerAddress { [pscustomobject]@{InterfaceIndex=3;AddressFamily=2;ServerAddresses=@('192.0.2.53')} }
 function Get-DnsClient { [pscustomobject]@{InterfaceIndex=3;ConnectionSpecificSuffix='example.test';
     RegisterThisConnectionsAddress=$true;UseSuffixWhenRegistering=$false} }
-function Get-ScheduledTask { }
-function New-ScheduledTaskAction { param($Execute,$Argument) [pscustomobject]@{argument=$Argument} }
-function New-ScheduledTaskTrigger { }
-function New-ScheduledTaskPrincipal { }
-function New-ScheduledTaskSettingsSet { }
-function Register-ScheduledTask { param($TaskName,$Description,$Action,$Trigger,$Principal,$Settings,[switch]$Force,$ErrorAction)
-    $script:events.Add('registered');$script:registered=$Action.argument }
+function Write-TargetNetworkRepair { $script:events.Add('repair-written');'C:\Users\test\Desktop\Repair-KernelDebugNetwork.ps1' }
 """
-    options = KernelDebugNet("192.0.2.1").options() | {"restoreScript": packaged_script("kernel_debug_restore")}
+    options = KernelDebugNet("192.0.2.1", allow_shared_nic=allow_shared_nic).options() | {
+        "repairScript": packaged_script("network_restore")
+    }
     script = (
         stubs
-        + "$value=& {"
+        + "$failure=$null;try{$value=& {"
         + ps_options(options)
         + packaged_script("network_helpers")
         + packaged_script("kernel_debug_network")
         + packaged_script("kernel_debug")
-        + "}|ConvertFrom-Json; @{value=$value;events=@($script:events.ToArray());registered=$script:registered}|ConvertTo-Json -Depth 10 -Compress"
+        + "}|ConvertFrom-Json}catch{$failure=$_.Exception.Message}; @{value=$value;failure=$failure;events=@($script:events.ToArray())}|ConvertTo-Json -Depth 10 -Compress"
     )
     encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
     result = subprocess.run(
@@ -203,13 +273,12 @@ function Register-ScheduledTask { param($TaskName,$Description,$Action,$Trigger,
     )
     assert result.returncode == 0, result.stderr
     value = json.loads(result.stdout)
+    if not allow_shared_nic:
+        assert "Selected NIC Carries A Default Route" in value["failure"]
+        assert value["events"] == []
+        return
     assert value["value"]["network"]["addresses"][0]["address"] == "192.0.2.5"
     events = value["events"]
-    assert events.index("registered") < events.index("/dbgsettings net hostip:192.0.2.1 port:50000")
+    assert events.index("repair-written") < events.index("/dbgsettings net hostip:192.0.2.1 port:50000")
     assert events.index("/set {dbgsettings} busparams 0.25.0") < events.index("/debug on")
-    command = value["registered"].split()[-1]
-    recovery = base64.b64decode(command).decode("utf-16le")
-    snapshot = json.loads(base64.b64decode(recovery.split("'", 2)[1]))
-    assert snapshot["dns"][0]["servers"] == ["192.0.2.53"]
-    assert snapshot["interfaces"][0]["mtu"] == 1500
-    assert "winlabkit" not in recovery.lower()
+    assert value["value"]["repairScript"].endswith("Repair-KernelDebugNetwork.ps1")
