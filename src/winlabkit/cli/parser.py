@@ -205,7 +205,14 @@ def _debug_commands(commands: argparse._SubParsersAction) -> None:
     debug_commands = debug.add_subparsers(dest="debug_action", required=True)
     _output(debug_commands.add_parser("status", help="Show Debug State Without The KDNET Key"))
     _output(debug_commands.add_parser("repair", help="Save A Manual Network Repair Script On The Target Desktop"))
-    _output(debug_commands.add_parser("listen", help="Remove The Fixed WinDbg Host; Retain The KDNET Key And Port"))
+    listen = debug_commands.add_parser("listen", help="Remove The Fixed WinDbg Host; Retain The KDNET Key And Port")
+    listen.add_argument(
+        "--dhcp",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Set KDNET DHCP; Omit To Preserve The Existing Address Mode",
+    )
+    _output(listen)
     _output(debug_commands.add_parser("cleanup", help="Remove Stale KDNET Adapters While Kernel Debugging Is Off"))
     network = debug_commands.add_parser("network", help="Inspect The Debug NIC's Current Network Configuration")
     network.add_argument("--host-ip", default="", help="WinDbg Host Address; Auto-Detected For --vm Targets")
@@ -219,7 +226,13 @@ def _debug_commands(commands: argparse._SubParsersAction) -> None:
     enable = debug_commands.add_parser("enable", help="Enable Kernel Debugging; Defaults To KDNET")
     enable.add_argument("--host-ip", default="", help="WinDbg Host Address; Auto-Detected For --vm Targets")
     enable.add_argument("--port", dest="debug_port", type=int, default=50000, help="Debugger Port 49152-65535")
-    enable.add_argument("--key", default="", help="Explicit Key; BCDEdit Generates One When Omitted")
+    enable.add_argument("--key", default="", help="Explicit Key; Otherwise Reuse The Stored Or Current Key")
+    enable.add_argument(
+        "--dhcp",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="KDNET DHCP With APIPA Fallback; Independent Of Windows NIC Addressing (Default: Enabled)",
+    )
     enable.add_argument(
         "--bus-params", default="", help="Debug NIC bus.device.function; Defaults To The Route To WinDbg"
     )

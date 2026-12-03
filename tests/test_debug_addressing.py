@@ -87,14 +87,14 @@ def test_static_management_uses_next_address(pwsh: str) -> None:
     result = _run(pwsh, _inputs(), apply=True)
     assert result["failure"] is None
     assert result["plan"]["address"] == "192.0.2.11"
-    assert result["plan"]["kdnetAddressMode"] == "link-local"
+    assert "kdnetAddressMode" not in result["plan"]
     assert result["events"] == ["ping", "interface:9:Disabled:Enabled", "add:9:192.0.2.11/24:True", "dns"]
 
 
 def test_dhcp_management_uses_dhcp_without_probe(pwsh: str) -> None:
     result = _run(pwsh, _inputs(dhcp="Enabled"), apply=True)
     assert result["failure"] is None
-    assert result["plan"]["kdnetAddressMode"] == "dhcp"
+    assert "kdnetAddressMode" not in result["plan"]
     assert result["events"] == ["interface:9:Enabled:Enabled", "dns"]
 
 

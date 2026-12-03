@@ -9,7 +9,7 @@ import ipaddress
 import os
 import re
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -35,17 +35,21 @@ class KernelDebugNet:
     Args:
         host_ip: IPv4 or IPv6 address of the computer running WinDbg.
         port: Debugger port on that host.
-        key: Optional explicit key; BCDEdit generates one when empty.
+        key: Optional explicit key; otherwise reuse the target's current key,
+            generating one only when none is configured.
         bus_params: Optional decimal ``bus.device.function`` of the debugging
             NIC. Otherwise use the target's route to the debugger host.
         allow_shared_nic: Explicitly permit a NIC that carries a default route.
+        dhcp: Let KDNET obtain its own address using DHCP, with APIPA fallback.
+            Independent of the Windows NIC's IPv4 configuration.
     """
 
     host_ip: str
     port: int = 50000
-    key: str = ""
+    key: str = field(default="", repr=False)
     bus_params: str = ""
     allow_shared_nic: bool = False
+    dhcp: bool = True
 
     def options(self) -> dict[str, Any]:
         """Validate and serialize the BCDEdit values.
@@ -62,6 +66,8 @@ class KernelDebugNet:
             raise ValueError("Bus Parameters Must Be bus.device.function")
         if type(self.allow_shared_nic) is not bool:
             raise ValueError("Invalid Shared NIC Option")
+        if type(self.dhcp) is not bool:
+            raise ValueError("Invalid KDNET DHCP Option")
         return {
             "mode": "net",
             "hostIp": str(address),
@@ -69,6 +75,7 @@ class KernelDebugNet:
             "key": self.key,
             "busParams": self.bus_params,
             "allowSharedNic": self.allow_shared_nic,
+            "dhcp": self.dhcp,
         }
 
 
@@ -143,9 +150,9 @@ class KernelDebugOperations:
 
         DHCP management selects DHCP. Static management selects the next usable
         address in its subnet after ping, ARP, and duplicate-address checks.
-        The Windows NIC receives no default gateway. KDNET's separate transport
-        uses DHCP or link-local addressing, respectively. Saves desktop recovery
-        before changing settings and never restarts the target.
+        The Windows NIC receives no default gateway. Leaves KDNET's independent
+        BCD address mode unchanged. Saves desktop recovery before changing
+        settings and never restarts the target.
 
         Args:
             bus_params: Optional PCI location; must match the configured KDNET NIC.
@@ -176,14 +183,22 @@ class KernelDebugOperations:
         """Turn kernel debugging off, leaving the transport settings in place."""
         return self._run({"mode": "off"})
 
-    def listen(self) -> dict[str, Any]:
+    def listen(self, *, dhcp: bool | None = None) -> dict[str, Any]:
         """Let a debugger initiate KDNET using the existing key and port.
 
         Requires an existing KDNET configuration. Removes the fixed debugger
         address without changing the NIC or key. The debugger
         must specify ``target=<KDNET address>``. Changes require a restart.
+
+        Args:
+            dhcp: Optional KDNET DHCP setting. None preserves the current mode.
+
+        Raises:
+            ValueError: The DHCP selection is invalid.
         """
-        return self._run({"mode": "listen"})
+        if dhcp is not None and type(dhcp) is not bool:
+            raise ValueError("Invalid KDNET DHCP Option")
+        return self._run({"mode": "listen", "dhcp": dhcp})
 
     def cleanup(self) -> dict[str, Any]:
         """Remove unused KDNET adapters while kernel debugging is off.

@@ -233,7 +233,7 @@ function Test-Bcdedit { param([Parameter(ValueFromRemainingArguments)][string[]]
     $global:LASTEXITCODE=0
     $script:events.Add(($Arguments -join ' '))
     if($Arguments[0] -eq '/dbgsettings' -and $Arguments.Count -eq 1){
-        "debugtype  NET`nkey  1.2.3.4`nhostip  192.0.2.1`nbusparams  0.25.0"
+        "debugtype  NET`nkey  1.2.3.4`nhostip  192.0.2.1`nbusparams  0.25.0`nport  50000`ndhcp  Yes"
     }elseif($Arguments[0] -eq '/enum'){ 'debug  Yes' } }
 function Confirm-SecureBootUEFI { $false }
 function Find-NetRoute { param($RemoteIPAddress) [pscustomobject]@{InterfaceIndex=3} }
@@ -279,6 +279,6 @@ function Write-TargetNetworkRepair { $script:events.Add('repair-written');'C:\Us
         return
     assert value["value"]["network"]["addresses"][0]["address"] == "192.0.2.5"
     events = value["events"]
-    assert events.index("repair-written") < events.index("/dbgsettings net hostip:192.0.2.1 port:50000")
+    assert events.index("repair-written") < events.index("/dbgsettings net hostip:192.0.2.1 port:50000 key:1.2.3.4")
     assert events.index("/set {dbgsettings} busparams 0.25.0") < events.index("/debug on")
     assert value["value"]["repairScript"].endswith("Repair-KernelDebugNetwork.ps1")

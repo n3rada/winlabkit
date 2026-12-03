@@ -188,7 +188,7 @@ def run_kernel_debug(args: argparse.Namespace, target: Target, out: Output) -> i
     elif args.debug_action == "repair":
         value = operations.repair_script()
     elif args.debug_action == "listen":
-        value = operations.listen()
+        value = operations.listen(dhcp=args.dhcp)
     elif args.debug_action == "cleanup":
         value = operations.cleanup()
     elif args.debug_action == "off":
@@ -197,13 +197,20 @@ def run_kernel_debug(args: argparse.Namespace, target: Target, out: Output) -> i
         value = operations.enable(KernelDebugSerial(args.com_port, args.baud_rate))
     elif args.debug_action == "enable":
         host_ip = _resolve_host_ip(args)
+        key = args.key
+        if not key:
+            name = operations.status().get("computerName")
+            if not name:
+                raise ValueError("Target Did Not Report Its Computer Name")
+            with ProfileStore(store_path(args.store)) as store:
+                key = store.kernel_debug_key(str(name)) or ""
         value = operations.enable(
-            KernelDebugNet(host_ip, args.debug_port, args.key, args.bus_params, args.allow_shared_nic)
+            KernelDebugNet(host_ip, args.debug_port, key, args.bus_params, args.allow_shared_nic, args.dhcp)
         )
     else:
         value = operations.status()
     record_debug(args, target, value)
-    out.result(value, args.output)
+    out.result({**value, "key": None}, args.output)
     return 0
 
 

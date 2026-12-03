@@ -84,11 +84,11 @@ def record_debug(args: argparse.Namespace, target: Target, value: dict[str, Any]
         }
     elif args.debug_action == "enable" and args.serial:
         applied |= {"transport": "serial", "debugPort": args.com_port, "baudRate": args.baud_rate}
-    elif args.debug_action == "listen":
-        settings = value.get("settings", {})
+    settings = value.get("settings") or {}
+    if settings.get("debugtype") == "NET":
         applied |= {
             "transport": "net",
-            "debuggerIp": "",
+            "debuggerIp": settings.get("hostip") or settings.get("hostipv6") or "",
             "port": int(settings.get("port", 5364)),
             "busParams": settings.get("busparams"),
         }

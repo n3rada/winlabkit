@@ -4,11 +4,14 @@
 # KDNET: the guest connects to WinDbg on HOST_IP:50000; the key is stored encrypted
 uv run winlabkit --profile lab-admin kernel-debug network --host-ip HOST_IP --bus-params DEBUG_NIC_BDF
 uv run winlabkit --profile lab-admin kernel-debug enable --host-ip HOST_IP --port 50000 --bus-params DEBUG_NIC_BDF
-uv run winlabkit --profile lab-admin kernel-debug attach    # Starts WinDbg with the stored key
+uv run winlabkit kernel-debug attach --computer COMPUTER_NAME    # Run on the debugger host before reboot
 
 # Let another debugger initiate attachment using the same key
 uv run winlabkit TARGET kernel-debug listen
-uv run winlabkit TARGET kernel-debug attach --target-ip KDNET_TARGET_IP
+uv run winlabkit kernel-debug attach --computer COMPUTER_NAME --target-ip KDNET_TARGET_IP
+
+# Explicitly use link-local KDNET when the debug network has no DHCP server
+uv run winlabkit TARGET kernel-debug listen --no-dhcp
 
 # Remove non-present KDNET devices after disabling debugging and rebooting
 uv run winlabkit TARGET kernel-debug cleanup
@@ -25,7 +28,9 @@ See Microsoft's guides for [KDNET](https://learn.microsoft.com/windows-hardware/
 
 ## Adapter Selection And Recovery
 
-`kernel-debug listen` removes the configured WinDbg destination from an existing KDNET setup while preserving its key, port, and NIC selection. After reboot, a debugger can initiate attachment with `WinDbgX.exe -k net:port=50000,key=KEY,target=KDNET_TARGET_IP`. Use the address acquired by the debugger transport; it can differ from the Windows static address. KDNET authenticates with the shared key and does not provide a source-subnet allowlist. See Microsoft's [debugger-initiated connection documentation](https://learn.microsoft.com/windows-hardware/drivers/debugger/performing-kernel-mode-debugging-using-kd).
+`kernel-debug enable --host-ip HOST_IP` configures target-initiated KDNET. It defaults to `--dhcp` even when Windows uses a static management address, explicitly replaces a previous `--no-dhcp` setting, and verifies the debugger address, port, DHCP mode, PCI selection, and key by reading BCD back. `--no-dhcp` is an explicit opt-out. The CLI reuses the selected host's encrypted database key, then falls back to the target's current key, and generates a key only when neither exists. It stores the resulting key without printing it. On the debugger computer, use `kernel-debug attach --computer COMPUTER_NAME` and start WinDbg before rebooting the target. No `--target-ip` is needed for this mode. Without a DHCP server, boot can pause while KDNET waits before falling back to APIPA on the same local network.
+
+`kernel-debug listen` removes the configured WinDbg destination from an existing KDNET setup while preserving its key, port, NIC selection, and DHCP setting. Add `--dhcp` or `--no-dhcp` to explicitly select the debugger transport's address mode. The command reads BCD back and verifies the requested result. After reboot, any reachable debugger with the shared key can initiate attachment using the actual KDNET address. Use `kernel-debug attach --computer COMPUTER_NAME --target-ip KDNET_TARGET_IP` on that debugger computer. The ordinary Windows NIC address can differ from the debugger transport's address. Link-local KDNET requires the same Layer 2 network; a stable routable address normally requires a DHCP reservation. KDNET does not provide a source-subnet allowlist. See Microsoft's [debugger-initiated connection documentation](https://learn.microsoft.com/windows-hardware/drivers/debugger/performing-kernel-mode-debugging-using-kd).
 
 WinLabKit queries the target's route to the WinDbg address and captures that NIC's identity, static addresses and prefixes, DHCP state, routes, DNS servers, DNS suffix, MTU, and metrics. It selects the same PCI NIC for KDNET when a PCI location is available. Enabling refuses a NIC carrying an IPv4 or IPv6 default route unless `--allow-shared-nic` is explicitly supplied. Use `--bus-params BUS.DEVICE.FUNCTION` to select a separate supported PCI NIC. `kernel-debug network` inspects this configuration without changing it; library callers use `KernelDebugOperations.network(host_ip)`.
 
@@ -33,7 +38,7 @@ Before changing kernel debugging, WinLabKit writes `Repair-KernelDebugNetwork.ps
 
 `--host-ip` always identifies the computer running WinDbg. The debugger transport obtains its own target-side address using DHCP or link-local addressing; it does not take a static target address from `hostip`. Restoring the Windows TCP/IP configuration preserves ordinary SSH and Internet routing after Windows boots. It does not assign that address to the separate boot-time debugger transport.
 
-Dedicated-NIC setup follows the IPv4 management route's address mode. DHCP management selects DHCP. Static management selects the next usable address within the same subnet, pings only that candidate, checks its ARP owner, and waits for Windows duplicate-address detection. An occupied address, subnet boundary, gateway, or different existing static address stops setup. The dedicated Windows NIC receives a higher route metric and no default gateway. Static mode disables KDNET DHCP, so the debugger transport uses its own link-local address; the Windows static address is not a verified KDNET endpoint. `--allow-shared-nic` preserves the existing Windows addressing instead. To apply the same policy to an already configured dedicated KDNET NIC, run `winlabkit TARGET kernel-debug configure-network`. The result and saved `debugNetwork.addressing` record identify both address modes. The desktop repair snapshot is refreshed after successful configuration.
+Dedicated Windows NIC setup follows the IPv4 management route's address mode. DHCP management selects DHCP. Static management selects the next usable address within the same subnet, pings only that candidate, checks its ARP owner, and waits for Windows duplicate-address detection. An occupied address, subnet boundary, gateway, or different existing static address stops setup. The dedicated Windows NIC receives a higher route metric and no default gateway. This Windows configuration does not select KDNET's independent address mode, and the Windows static address is not a verified KDNET endpoint. `--allow-shared-nic` preserves the existing Windows addressing instead. To apply the same Windows policy to an already configured dedicated KDNET NIC without changing BCD, run `winlabkit TARGET kernel-debug configure-network`. The result and saved `debugNetwork.addressing` record identify the Windows address mode. The desktop repair snapshot is refreshed after successful configuration.
 
 Enabling KDNET can replace the normal NIC driver with the Microsoft Kernel Debug Network Adapter. An adapter disappearing from the usual Windows view does not prove that Hyper-V removed the VM's virtual NIC. From the VM console, inspect `Get-NetAdapter -IncludeHidden` and `Get-NetIPConfiguration -All`. If KDNET was enabled on the Hyper-V host itself, check the external virtual switch binding as described in Microsoft's [Hyper-V KDNET troubleshooting guide](https://learn.microsoft.com/windows-hardware/drivers/debugger/setting-up-network-debugging-of-a-virtual-machine-host).
 

@@ -769,15 +769,6 @@ class ProfileStore:
         if row is None:
             raise ValueError("No Kernel Debug Settings Are Recorded For This Host")
         enabled, transport, debugger_ip, port, debug_port, baud_rate = row
-        key = None
-        secret = db.execute(
-            "SELECT scheme, value FROM host_secrets WHERE host = ? AND field = 'kdnet_key'", (name,)
-        ).fetchone()
-        if secret is not None:
-            box = self._secret_box()
-            if secret[0] != box.scheme:
-                raise ValueError("Stored Secret Uses A Scheme Unavailable On This System")
-            key = box.open(secret[1], _host_context(name, "kdnet_key")).decode("utf-8")
         return {
             "host": name,
             "enabled": bool(enabled),
@@ -786,8 +777,28 @@ class ProfileStore:
             "port": port,
             "debugPort": debug_port,
             "baudRate": baud_rate,
-            "key": key,
+            "key": self.kernel_debug_key(name),
         }
+
+    def kernel_debug_key(self, name: str) -> str | None:
+        """Decrypt one selected host's KDNET key, or return None when absent.
+
+        Raises:
+            ValueError: The host name is invalid or the stored key cannot be
+                opened by this account or encryption provider.
+        """
+        name = validate_host_name(name)
+        secret = (
+            self._db()
+            .execute("SELECT scheme, value FROM host_secrets WHERE host = ? AND field = 'kdnet_key'", (name,))
+            .fetchone()
+        )
+        if secret is None:
+            return None
+        box = self._secret_box()
+        if secret[0] != box.scheme:
+            raise ValueError("Stored Secret Uses A Scheme Unavailable On This System")
+        return box.open(secret[1], _host_context(name, "kdnet_key")).decode("utf-8")
 
     def remove_host(self, name: str) -> bool:
         """Delete a host and all its recorded facts and secrets; linked profiles are kept."""

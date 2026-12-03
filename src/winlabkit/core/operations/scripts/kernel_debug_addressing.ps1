@@ -18,7 +18,6 @@ function Get-TargetDebugAddressPlan($Network) {
         mode = if ($ipv4[0].dhcp -eq 'Enabled') { 'dhcp' } else { 'static' }
         managementIndex = $outbound.interfaceIndex; managementAddress = $outbound.sourceAddress
         address = $null; prefix = $null; metric = [Math]::Min(9999, $ipv4[0].metric + 100)
-        kdnetAddressMode = if ($ipv4[0].dhcp -eq 'Enabled') { 'dhcp' } else { 'link-local' }
     }
     if ($plan.mode -eq 'static') {
         $source = @($management.addresses | Where-Object {
